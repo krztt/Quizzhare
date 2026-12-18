@@ -1,4 +1,4 @@
-import re
+from difflib import SequenceMatcher
 import sys
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from file_handler import (
 	parse_document,
 	python_index_from_utf16_offset,
 	save_reviewer,
+	unique_file_path,
 )
 
 
@@ -19,6 +20,15 @@ def empty_document(file_path: str = "") -> ParsedDocument:
 	document = ParsedDocument(base_name, "PDF", [DocumentSection("Page 1", ["Start annotating this page."])])
 	document.sync_annotations()
 	return document
+
+
+def resolve_reviewer_path(file_path: str, reviewers_dir: Path) -> Path:
+	if not file_path:
+		return reviewers_dir / "Untitled reviewer.revx"
+	path = Path(file_path)
+	if path.suffix.lower() == ".pdf":
+		return path.with_suffix(".revx")
+	return path
 
 
 def load_review_document(file_path: str, fallback_title: str | None = None) -> ParsedDocument:
@@ -32,28 +42,110 @@ def load_review_document(file_path: str, fallback_title: str | None = None) -> P
 	return empty_document(fallback_title or "")
 
 
+def load_best_document(file_path: str, reviewer_path: Path) -> tuple[ParsedDocument, bool, str]:
+	"""Load the companion .revx if available, otherwise fall back to file_path."""
+	if not file_path:
+		return empty_document(""), False, "Ready to create a new reviewer."
+
+	candidates: list[tuple[Path, str]] = []
+	if reviewer_path.exists():
+		candidates.append((reviewer_path, f"Loaded saved reviewer: {reviewer_path.name}."))
+	source_path = Path(file_path)
+	if source_path != reviewer_path and source_path.exists():
+		candidates.append((source_path, "Ready to review."))
+
+	errors: list[str] = []
+	for path, message in candidates:
+		try:
+			document = parse_document(str(path))
+			document.sync_annotations()
+			if errors:
+				message = f"{errors[0]} Falling back to {path.name}."
+			return document, True, message
+		except (OSError, ValueError) as error:
+			errors.append(f"Could not open {path.name}: {error}")
+
+	if errors:
+		return empty_document(file_path), False, " ".join(errors)
+	return empty_document(file_path), False, "File not found. Started a new reviewer."
+
+
+def remap_highlight_ranges(
+	old_lines: list[str],
+	new_lines: list[str],
+	highlight_ranges: dict[str, list[tuple[int, int]]],
+) -> dict[str, list[tuple[int, int]]]:
+	"""Preserve partial highlight ranges on unchanged lines and shift their line numbers."""
+	if not highlight_ranges:
+		return {}
+	remapped: dict[str, list[tuple[int, int]]] = {}
+	matcher = SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+	for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+		if tag == "equal":
+			for offset in range(i2 - i1):
+				old_key = str(i1 + offset + 1)
+				if old_key in highlight_ranges:
+					remapped[str(j1 + offset + 1)] = [(r[0], r[1]) for r in highlight_ranges[old_key]]
+	return remapped
+
+
 def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
-	document = load_review_document(file_path)
-	status = ft.Text("Ready to review.", color=ft.Colors.GREY_400)
-	title_field = ft.TextField(value=document.title, label="Reviewer title", expand=True)
 	reviewers_dir = Path(__file__).parent.parent / "assets" / "reviewers"
-	reviewer_path = Path(file_path).with_suffix(".revx") if file_path and Path(file_path).suffix.lower() == ".pdf" else Path(file_path) if file_path else reviewers_dir / "Untitled reviewer.revx"
+	reviewer_path = resolve_reviewer_path(file_path, reviewers_dir)
+	has_target_path = bool(file_path)
+	document, loaded_existing, initial_status = load_best_document(file_path, reviewer_path)
+	initial_edit_mode = not loaded_existing
+
+	status = ft.Text(initial_status, color=ft.Colors.GREY_400)
+	title_field = ft.TextField(value=document.title, label="Reviewer title", expand=True)
 	content_area = ft.Column(spacing=10, expand=True, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
 	highlighter_mode = ft.Ref[ft.Switch]()
 	edit_mode = ft.Ref[ft.Switch]()
 	content_toolbar = ft.Ref[ft.Row]()
 	selection_highlight_button = ft.Ref[ft.TextButton]()
 	pending_selection: list[tuple[DocumentSection, int, int, int]] = []
+	section_edit_baselines: dict[int, tuple[list[str], dict[str, list[tuple[int, int]]]]] = {}
+
+	def capture_edit_baselines():
+		section_edit_baselines.clear()
+		for section in document.sections:
+			section_edit_baselines[id(section)] = (
+				list(section.content),
+				{key: list(ranges) for key, ranges in section.highlight_ranges.items()},
+			)
+
+	if initial_edit_mode:
+		capture_edit_baselines()
+
+	def on_edit_mode_change(_):
+		pending_selection.clear()
+		if edit_mode.current and edit_mode.current.value:
+			capture_edit_baselines()
+		else:
+			section_edit_baselines.clear()
+		render_content()
 
 	def remember_selection(event, section: DocumentSection, line_number: int, line: str):
 		selected_text = event.selected_text
 		if not selected_text:
+			if pending_selection:
+				pending_selection.clear()
+				if selection_highlight_button.current:
+					selection_highlight_button.current.disabled = True
+					selection_highlight_button.current.update()
+				status.value = "Selection cleared."
+				status.update()
 			return
 		start = python_index_from_utf16_offset(line, event.selection.start)
 		end = python_index_from_utf16_offset(line, event.selection.end)
 		if line[start:end] != selected_text:
 			start = line.find(selected_text)
 			if start < 0:
+				if pending_selection:
+					pending_selection.clear()
+					if selection_highlight_button.current:
+						selection_highlight_button.current.disabled = True
+						selection_highlight_button.current.update()
 				return
 			end = start + len(selected_text)
 		pending_selection[:] = [(section, line_number, start, end)]
@@ -89,7 +181,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 
 	def render_content():
 		content_area.controls.clear()
-		
+
 		if not document.sections:
 			content_area.controls.append(
 				ft.Text("No document sections available.", color=ft.Colors.GREY_400, size=14)
@@ -212,6 +304,16 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 							),
 						], spacing=10)
 					)
+				elif highlight_ranges:
+					text_block.controls.append(
+						ft.Row([
+							ft.TextButton(
+								"Clear highlights",
+								icon=ft.Icons.DELETE,
+								on_click=lambda e, section_ref=section, key=str(line_index): clear_line_ranges(section_ref, key),
+							),
+						])
+					)
 				document_lines.append(text_block)
 			paper = ft.Container(
 				content=ft.Column(document_lines, spacing=10),
@@ -233,7 +335,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 				alignment=ft.MainAxisAlignment.CENTER,
 				run_spacing=8,
 			))
-		
+
 		page.update()
 
 	def update_heading(section: DocumentSection, heading: str):
@@ -241,11 +343,16 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 		document.sync_annotations()
 
 	def update_section_content(section: DocumentSection, content: str):
-		section.content = content.splitlines() or [""]
-		valid_keys = {annotation_key_for_text(line) for line in section.content}
-		section.notes = {key: value for key, value in section.notes.items() if key in valid_keys}
-		section.highlights.intersection_update(valid_keys)
-		section.highlight_ranges.clear()
+		new_lines = content.splitlines() or [""]
+		baseline = section_edit_baselines.get(id(section))
+		if baseline is not None:
+			base_lines, base_ranges = baseline
+		else:
+			base_lines = section.content
+			base_ranges = {key: list(ranges) for key, ranges in section.highlight_ranges.items()}
+			section_edit_baselines[id(section)] = (list(base_lines), base_ranges)
+		section.content = new_lines
+		section.highlight_ranges = remap_highlight_ranges(base_lines, new_lines, base_ranges)
 		document.sync_annotations()
 
 	def add_paragraph(section: DocumentSection):
@@ -258,22 +365,19 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 		status.value = "Added a section. Edit its heading and content."
 		render_content()
 
-	def toggle_highlighter_mode():
-		if highlighter_mode.current:
-			highlighter_mode.current.value = not highlighter_mode.current.value
-			status.value = f"Highlighter mode {'ON' if highlighter_mode.current.value else 'OFF'}"
-			render_content()
+	def on_highlighter_change(_):
+		active = bool(highlighter_mode.current and highlighter_mode.current.value)
+		status.value = f"Highlighter mode {'ON' if active else 'OFF'}"
+		status.update()
 
 	def update_note(section: DocumentSection, line_key: str, note_text: str):
-		note_text = note_text.strip()
-		if note_text:
+		if note_text.strip():
 			section.notes[line_key] = note_text
 		else:
 			section.notes.pop(line_key, None)
 		document.annotations[section.heading] = dict(section.notes)
-		status.value = f"Saved note for {section.heading} marker."
-		page.update()
-		render_content()
+		status.value = f"Updated note for {section.heading} marker. Click Save reviewer to persist."
+		status.update()
 
 	def toggle_highlight(section: DocumentSection, line_key: str, active: bool):
 		if active:
@@ -284,15 +388,41 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 		status.value = f"{'Highlighted' if active else 'Removed highlight'} on {section.heading}."
 		render_content()
 
+	def clear_line_ranges(section: DocumentSection, range_key: str):
+		if section.highlight_ranges.pop(range_key, None) is not None:
+			document.sync_annotations()
+			status.value = f"Cleared partial highlights on {section.heading}."
+			render_content()
+
 	def save_reviewer_file(_):
-		nonlocal reviewer_path
-		document.title = title_field.value.strip() or document.title
+		nonlocal reviewer_path, has_target_path
+		document.title = (title_field.value or "").strip() or document.title
+		for section in document.sections:
+			valid_keys = {annotation_key_for_text(line) for line in section.content}
+			valid_keys.discard("")
+			valid_keys.update(
+				f"line-{index}"
+				for index, line in enumerate(section.content, start=1)
+				if not annotation_key_for_text(line)
+			)
+			section.notes = {
+				key: value.strip()
+				for key, value in section.notes.items()
+				if key in valid_keys and value.strip()
+			}
+			section.highlights.intersection_update(valid_keys)
 		document.sync_annotations()
 		try:
-			if not file_path:
-				file_name = re.sub(r'[<>:"/\\|?*]+', "-", document.title).strip(" .") or "Untitled reviewer"
-				reviewer_path = reviewers_dir / f"{file_name}.revx"
-			save_reviewer(document, str(reviewer_path))
+			target_path = (
+				reviewer_path
+				if has_target_path
+				else unique_file_path(reviewers_dir, document.title, ".revx", fallback="Untitled reviewer")
+			)
+			save_reviewer(document, str(target_path))
+			reviewer_path = target_path
+			has_target_path = True
+			if edit_mode.current and edit_mode.current.value:
+				capture_edit_baselines()
 			status.value = f"Reviewer saved to {reviewer_path.name}."
 		except OSError as error:
 			status.value = str(error)
@@ -300,32 +430,39 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 
 	def load_from_disk(_):
 		nonlocal document
-		try:
-			document = load_review_document(str(reviewer_path)) if reviewer_path.exists() else load_review_document(file_path)
-			document.sync_annotations()
-			title_field.value = document.title
-			status.value = "Loaded the latest reviewer state."
-		except (OSError, ValueError) as error:
-			status.value = str(error)
+		target = file_path or (str(reviewer_path) if reviewer_path.exists() else "")
+		document, _, message = load_best_document(target, reviewer_path)
+		title_field.value = document.title
+		pending_selection.clear()
+		if edit_mode.current and edit_mode.current.value:
+			capture_edit_baselines()
+		else:
+			section_edit_baselines.clear()
+		status.value = message
 		render_content()
 
-	if file_path:
-		try:
-			document = parse_document(file_path)
-			document.sync_annotations()
-			title_field.value = document.title
-			reviewer_path = Path(file_path).with_suffix(".revx") if Path(file_path).suffix.lower() == ".pdf" else Path(file_path)
-		except (OSError, ValueError) as error:
-			status.value = str(error)
-			document = empty_document(file_path)
-			title_field.value = document.title
-
 	toolbar = ft.ResponsiveRow([
-		ft.Container(content=title_field, col={"xs": 12, "md": 6}),
-		ft.Container(content=ft.Switch(label="Edit content", value=True, ref=edit_mode, on_change=lambda _: render_content()), col={"xs": 6, "sm": 4, "md": 2}),
-		ft.Container(content=ft.Switch(label="Highlighter", value=False, ref=highlighter_mode), col={"xs": 6, "sm": 4, "md": 2}),
-		ft.Container(content=ft.FilledButton("Save reviewer", icon=ft.Icons.SAVE, on_click=save_reviewer_file), col={"xs": 6, "sm": 4, "md": 1}),
-		ft.Container(content=ft.TextButton("Reload", icon=ft.Icons.REFRESH, on_click=load_from_disk), col={"xs": 6, "sm": 4, "md": 1}),
+		ft.Container(content=title_field, col={"xs": 12, "md": 4}),
+		ft.Container(
+			content=ft.Switch(
+				label="Edit content",
+				value=initial_edit_mode,
+				ref=edit_mode,
+				on_change=on_edit_mode_change,
+			),
+			col={"xs": 6, "sm": 3, "md": 2},
+		),
+		ft.Container(
+			content=ft.Switch(
+				label="Highlighter",
+				value=False,
+				ref=highlighter_mode,
+				on_change=on_highlighter_change,
+			),
+			col={"xs": 6, "sm": 3, "md": 2},
+		),
+		ft.Container(content=ft.FilledButton("Save reviewer", icon=ft.Icons.SAVE, on_click=save_reviewer_file), col={"xs": 6, "sm": 3, "md": 2}),
+		ft.Container(content=ft.TextButton("Reload", icon=ft.Icons.REFRESH, on_click=load_from_disk), col={"xs": 6, "sm": 3, "md": 2}),
 	], spacing=8, run_spacing=8)
 
 	content_panel = ft.Container(
@@ -334,7 +471,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 		bgcolor=ft.Colors.GREY_200,
 		padding=8,
 		border_radius=12,
-		alignment=ft.Alignment(0.5, 0.5),
+		alignment=ft.Alignment(0.0, 0.0),
 	)
 
 	heading_controls = []
@@ -353,7 +490,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 		spacing=12,
 		horizontal_alignment=ft.CrossAxisAlignment.CENTER,
 	)
-	
+
 	render_content()
 	return main_layout
 

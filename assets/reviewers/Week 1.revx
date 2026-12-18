@@ -1,0 +1,98 @@
+{
+  "title": "Week 1",
+  "sections": [
+    {
+      "heading": "Historical Evolution of cyber threats",
+      "content": [
+        "1. Physical and mainframe era (1950 -1970) ",
+        "-physical security (locking computer room doors, guarding tapes, restricting terminal access",
+        "2. Inter connected network era (1980-1990) ",
+        "- invention of ARPANET",
+        "- commercial internet capabilities",
+        "-morris worm 1988 first widespread internet worm",
+        "3. Web ecommerce revolution 2000",
+        "-boom of online banking",
+        "4. cyber warfare and ransomware 2010 to present ",
+        "-Threats escalated to nation-state cyber warfare",
+        "-, Stuxnet  targeting industrial control systems",
+        "- WannaCry ransomware attacks",
+        "- SolarWinds  supply-chain compromises",
+        ""
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "Perimeter Defense vs. Defense-in-Depth",
+      "content": [
+        "Perimeter Defense",
+        "- building a thick \"castle wall\" (firewall)",
+        "Modern security",
+        "-  Perimeter Security is dead.",
+        "- Today's enterprises adopt Defense-in-Depth and Zero Trust Architecture (\"Never Trust, Always Verify\"):",
+        "Problem 1: Insider Threats & Compromised Credentials:",
+        "- An attacker who steals a single employee password bypasses the firewall entirely.",
+        "Problem 2: Mobile & Cloud Dispersal: employees access company data from phone and home wifi, eliminating single physical \"perimeter\".",
+        "Problem 3: Advanced Persistent Threats (APTs): ",
+        "- attackers remain undetected inside networks. ",
+        "Solution:  Implement security controls at every layer of the technology stack:",
+        ""
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "JARGONS",
+      "content": [
+        "Cybersecurity: PROTECT: electronic digital networks, internet-connected devices, digital communication channels from cyber attacks.",
+        "Information Security (InfoSec): The broader practice of protecting data confidentiality, integrity, and availability regardless of data form (digital databases, printed paper records, or physical filing cabinets).",
+        "Information Assurance (IA): The overarching strategic framework that ensures data is accurate, accessible, and protected, while maintaining business continuity, legal compliance, risk governance, and operational reliability."
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "CIA triad",
+      "content": [
+        "Confidentiality (Data Privacy)",
+        "-Preserving authorized restrictions on access and disclosure",
+        "Integrity (Data Authenticity & Accuracy)",
+        "- Guarding against improper modification ",
+        " Availability (Data Readiness)",
+        "- Ensuring timely and reliable access ",
+        "-Distributed Denial of Service (DDoS) attacks, hardware power failures, ransomware encryption, natural disasters."
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "AAA",
+      "content": [
+        "Authentication:  Proving a user's claimed identity",
+        "Authorization: Granting specific permissions and access rights based on identity",
+        "Accounting & Auditing: Tracking user activity, timestamps, and resource consumption"
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "Encryption vs Hashing",
+      "content": [
+        "Encoding (e.g., Base64)",
+        "- Re-formats data for transmission compatibility. It has ZERO security: anyone can decode it instantly.",
+        "Encryption (e.g., AES-256): - Reversibly scrambles data using a secret key. Requires the key to decrypt back to plaintext.",
+        " Hashing (e.g., SHA-256): ",
+        "-A one-way mathematical transformation. It cannot be reversed to plaintext; used exclusively for integrity verification.",
+        "hashlib.sha256(secret_password.encode()).hexdigest()"
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    }
+  ]
+}

@@ -1,12 +1,14 @@
 import sqlite3
 from contextlib import contextmanager
+from pathlib import Path
 
-DB_PATH = "local_reviewer.db"
+DB_PATH = Path(__file__).parent / "local_reviewer.db"
 
 
 @contextmanager
 def _connection():
     conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
         conn.commit()
@@ -15,33 +17,35 @@ def _connection():
 
 
 def initialize_database():
-    """Creates the necessary tables if they do not exist."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+    """Creates the necessary tables and applies safe column migrations."""
+    with _connection() as conn:
+        cursor = conn.cursor()
 
-    # Table for organizational folders
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS courses (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            course_name TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS courses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_name TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
 
-    # Table for individual quizzes or PDF reviewers linked to a course
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS materials (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            course_id INTEGER,
-            title TEXT NOT NULL,
-            material_type TEXT NOT NULL, -- 'quiz' or 'pdf'
-            file_path TEXT, -- Null if it's a built-in quiz, populated if it's a local PDF
-            FOREIGN KEY(course_id) REFERENCES courses(id)
-        )
-    ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS materials (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_id INTEGER,
+                title TEXT NOT NULL,
+                material_type TEXT NOT NULL,
+                file_path TEXT,
+                last_opened_at TIMESTAMP,
+                FOREIGN KEY(course_id) REFERENCES courses(id) ON DELETE CASCADE
+            )
+        ''')
 
-    conn.commit()
-    conn.close()
+        columns = {
+            row[1] for row in cursor.execute("PRAGMA table_info(materials)").fetchall()
+        }
+        if "last_opened_at" not in columns:
+            cursor.execute("ALTER TABLE materials ADD COLUMN last_opened_at TIMESTAMP")
 
 
 def create_course(course_name):
@@ -78,11 +82,12 @@ def delete_course(course_id):
 
 def add_material(course_id, title, material_type, file_path):
     with _connection() as conn:
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO materials (course_id, title, material_type, file_path) "
             "VALUES (?, ?, ?, ?)",
             (course_id, title, material_type, file_path),
         )
+        return cursor.lastrowid
 
 
 def update_material(material_id, title):
@@ -100,15 +105,37 @@ def delete_material(material_id):
         return cursor.rowcount > 0
 
 
-def get_materials(course_id=None):
+def touch_material_opened(material_id):
+    with _connection() as conn:
+        cursor = conn.execute(
+            "UPDATE materials SET last_opened_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (material_id,),
+        )
+        return cursor.rowcount > 0
+
+
+def get_material_counts_by_course():
+    with _connection() as conn:
+        rows = conn.execute(
+            "SELECT course_id, COUNT(*) FROM materials "
+            "WHERE course_id IS NOT NULL GROUP BY course_id"
+        ).fetchall()
+        return {course_id: count for course_id, count in rows}
+
+
+def get_materials(course_id=None, order_by_recent=False):
     query = "SELECT id, course_id, title, material_type, file_path FROM materials"
     params = ()
     if course_id is not None:
         query += " WHERE course_id = ?"
         params = (course_id,)
-    query += " ORDER BY id DESC"
+    if order_by_recent:
+        query += " ORDER BY (last_opened_at IS NULL) ASC, last_opened_at DESC, id DESC"
+    else:
+        query += " ORDER BY id DESC"
     with _connection() as conn:
         return conn.execute(query, params).fetchall()
+
 
 if __name__ == "__main__":
     initialize_database()
