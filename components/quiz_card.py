@@ -1,18 +1,21 @@
-import json
 import sys
 
 import flet as ft
 
+from file_handler import parse_quiz
+
 
 def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 	try:
-		with open(file_path, encoding="utf-8") as quiz_file:
-			quiz = json.load(quiz_file)
-	except (IndexError, OSError, json.JSONDecodeError) as error:
-		return ft.Column([
-			ft.IconButton(ft.Icons.ARROW_BACK, tooltip="Back", on_click=on_close),
-			ft.Text(f"Unable to open quiz: {error}", color=ft.Colors.RED_300),
-		])
+		if not file_path:
+			raise ValueError("No quiz file was specified.")
+		quiz = parse_quiz(file_path)
+	except (OSError, ValueError) as error:
+		error_controls = []
+		if on_close:
+			error_controls.append(ft.IconButton(ft.Icons.ARROW_BACK, tooltip="Back", on_click=on_close))
+		error_controls.append(ft.Text(f"Unable to open quiz: {error}", color=ft.Colors.RED_300))
+		return ft.Column(error_controls)
 
 	score = [0]
 	current = [0]
@@ -22,6 +25,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 
 	def render_question():
 		submitted[0] = False
+		result.value = ""
 		question = quiz["questions"][current[0]]
 		if question.get("type", "multiple_choice") == "identification":
 			answer_control = ft.TextField(label="Your answer")
@@ -75,7 +79,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 	if on_close:
 		controls.append(ft.IconButton(ft.Icons.ARROW_BACK, tooltip="Back", on_click=on_close))
 	controls.extend([
-		ft.Text(quiz.get("title", "Quiz"), size=24, weight=ft.FontWeight.BOLD),
+		ft.Text(quiz["title"], size=24, weight=ft.FontWeight.BOLD),
 		ft.Divider(),
 		question_area,
 	])

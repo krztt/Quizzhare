@@ -1,0 +1,80 @@
+{
+  "title": "Week 2",
+  "sections": [
+    {
+      "heading": "Domain Model",
+      "content": [
+        "A domain model divides an enterprise IT environment into logical security zones, each with distinct components, threat actors, and appropriate controls. Security administrators use this model to:",
+        "",
+        "Assign ownership and accountability ",
+        "Design layered countermeasures",
+        "Conduct risk assessments ",
+        "Document Security Assessment Reports (SARs)"
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "Domain 1:  User Domain",
+      "content": [
+        "Components:  Employees, students, contractors, executives, system administrators etc.",
+        "Common Threats:",
+        "Phishing & Spear Phishing",
+        "-Deceptive emails crafted to steal credentials or install malware.",
+        "Social Engineering: ",
+        "Manipulating users into divulging confidential information ",
+        "Insider Threats: Malicious or negligent employees ",
+        "",
+        "CIA Impact: Primarily Confidentiality and Integrity (unauthorized disclosure and unauthorized modification of data).",
+        "",
+        "Countermeasures:",
+        "Security Awareness Training (SAT) programs and regular phishing simulation drills",
+        "Enforced Multi-Factor Authentication (MFA) on all user accounts",
+        "Principle of Least Privilege (PoLP): grant only the access needed for each user's role",
+        "Acceptable Use Policies (AUP) and Non-Disclosure Agreements (NDAs)"
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "Domain 2 Workstation Domain",
+      "content": [
+        "Components: Desktop computers, laptops, tablets, mobile devices, and any physical endpoint device.",
+        "",
+        "Common Threats:",
+        "Malware Infection: Viruses, trojans, ransomware, and spyware delivered via email attachments or USB drives.",
+        "Unpatched Operating System Vulnerabilities: Exploits targeting outdated OS versions (e.g., EternalBlue targeting Windows SMB).",
+        "Physical Theft: Stolen laptops containing unencrypted organizational data.",
+        "Rogue USB Devices: Malicious USB drives (\"rubber ducky\" attacks) executing payloads upon insertion.",
+        "",
+        "CIA Impact: All three: unpatched endpoints compromise Confidentiality (data exfiltration), Integrity (file tampering), and Availability (ransomware lockouts).",
+        "Countermeasures:",
+        "Endpoint Detection & Response (EDR) solutions",
+        "Mandatory full-disk encryption (BitLocker on Windows, FileVault on macOS)",
+        "Automated patch management and OS update enforcement",
+        "USB port control policies and device whitelisting"
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    },
+    {
+      "heading": "Domain 3 LAN Domain",
+      "content": [
+        "covers the internal network infrastructure connecting workstations, servers, and devices within a physical location. ",
+        "",
+        "Common Threats:",
+        "ARP Cache Poisoning / Spoofing: Attackers redirect network traffic by poisoning the ARP table of connected devices.",
+        "Rogue Wireless Access Points: Unauthorized Wi-Fi APs set up to intercept network traffic.",
+        "Network Eavesdropping / Packet Sniffing: Using tools like Wireshark to intercept unencrypted LAN traffic.",
+        "Unauthorized Device Connection: Unregistered devices plugged into network ports.",
+        "CIA Impact: Primarily Confidentiality (intercepted data) and Integrity (traffic manipulation)."
+      ],
+      "notes": {},
+      "highlights": [],
+      "highlight_ranges": {}
+    }
+  ]
+}
