@@ -1,0 +1,9 @@
+# Quizzhare - Offline peer-to-peer reviewer
+# UI framework
+flet>=0.25.0
+
+# PDF parsing / reading
+pypdf>=5.0.0
+
+# Testing (dev dependency)
+pytest>=8.0.0
