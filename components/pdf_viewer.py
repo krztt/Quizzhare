@@ -4,6 +4,7 @@ from pathlib import Path
 
 import flet as ft
 
+import theme as t
 from file_handler import (
 	DocumentSection,
 	ParsedDocument,
@@ -90,19 +91,20 @@ def remap_highlight_ranges(
 
 
 def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
+	narrow = (page.width or 1000) < 720
 	reviewers_dir = Path(__file__).parent.parent / "assets" / "reviewers"
 	reviewer_path = resolve_reviewer_path(file_path, reviewers_dir)
 	has_target_path = bool(file_path)
 	document, loaded_existing, initial_status = load_best_document(file_path, reviewer_path)
 	initial_edit_mode = not loaded_existing
 
-	status = ft.Text(initial_status, color=ft.Colors.GREY_400)
-	title_field = ft.TextField(value=document.title, label="Reviewer title", expand=True)
+	status = ft.Text(initial_status, color=t.MUTED, size=15 if not narrow else 16, expand=True)
+	title_field = t.text_field("Reviewer title", value=document.title, expand=True, dense=True)
 	content_area = ft.Column(spacing=10, expand=True, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
 	highlighter_mode = ft.Ref[ft.Switch]()
 	edit_mode = ft.Ref[ft.Switch]()
 	content_toolbar = ft.Ref[ft.Row]()
-	selection_highlight_button = ft.Ref[ft.TextButton]()
+	selection_highlight_button = ft.Ref[ft.OutlinedButton]()
 	pending_selection: list[tuple[DocumentSection, int, int, int]] = []
 	section_edit_baselines: dict[int, tuple[list[str], dict[str, list[tuple[int, int]]]]] = {}
 
@@ -184,20 +186,20 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 
 		if not document.sections:
 			content_area.controls.append(
-				ft.Text("No document sections available.", color=ft.Colors.GREY_400, size=14)
+				t.empty_state(ft.Icons.DESCRIPTION, "Nothing to show yet", "Add a section to start building this reviewer.", action=t.primary_button("Add section", ft.Icons.ADD, add_section))
 			)
 			page.update()
 			return
 
 		# Build toolbar
 		if not content_toolbar.current:
-			toolbar = ft.Row(spacing=10)
+			toolbar = ft.Row(spacing=10, wrap=True)
 			content_toolbar.current = toolbar
 		content_toolbar.current.controls = [
-			ft.TextButton("Add section", icon=ft.Icons.ADD, on_click=add_section),
+			t.secondary_button("Add section", icon=ft.Icons.ADD, on_click=add_section),
 		]
 		if not (edit_mode.current and edit_mode.current.value):
-			content_toolbar.current.controls.append(ft.TextButton(
+			content_toolbar.current.controls.append(t.secondary_button(
 				"Highlight selection",
 				icon=ft.Icons.HIGHLIGHT_ALT,
 				on_click=highlight_selection,
@@ -210,13 +212,13 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 		for section in document.sections:
 			document_lines = []
 			if edit_mode.current and edit_mode.current.value:
-				document_lines.append(ft.TextField(
+				document_lines.append(t.text_field(
 					label="Section heading",
 					value=section.heading,
 					dense=True,
 					on_change=lambda e, section_ref=section: update_heading(section_ref, e.control.value),
 				))
-				document_lines.append(ft.TextField(
+				document_lines.append(t.text_field(
 					label="Reviewer content",
 					value="\n".join(section.content),
 					multiline=True,
@@ -225,7 +227,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 					border=ft.InputBorder.OUTLINE,
 					on_change=lambda e, section_ref=section: update_section_content(section_ref, e.control.value),
 				))
-				document_lines.append(ft.TextButton(
+				document_lines.append(t.ghost_button(
 					"Add paragraph",
 					icon=ft.Icons.ADD,
 					on_click=lambda e, section_ref=section: add_paragraph(section_ref),
@@ -234,9 +236,9 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 				document_lines.append(
 					ft.Text(
 						section.heading,
-						size=16,
-						weight=ft.FontWeight.BOLD,
-						color=ft.Colors.BLUE_GREY_800,
+						size=20,
+						weight=ft.FontWeight.W_700,
+						color=t.PAPER_TEXT,
 						text_align=ft.TextAlign.LEFT,
 					)
 				)
@@ -257,7 +259,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 							text_spans.append(ft.TextSpan(text=line[position:start]))
 						text_spans.append(ft.TextSpan(
 							text=line[start:end],
-							style=ft.TextStyle(bgcolor=ft.Colors.AMBER_100, color=ft.Colors.BLACK),
+							style=ft.TextStyle(bgcolor=t.HIGHLIGHT, color=t.PAPER_TEXT, height=1.6),
 						))
 						position = end
 						if position == len(line):
@@ -269,13 +271,14 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 					spans=text_spans or None,
 					selectable=True,
 					on_selection_change=lambda e, section_ref=section, number=line_index, text=line: remember_selection(e, section_ref, number, text),
-					size=13,
-					weight=ft.FontWeight.W_500,
-					color=ft.Colors.BLACK,
+					size=15 if not narrow else 16,
+					weight=ft.FontWeight.W_400,
+					color=t.PAPER_TEXT,
 					style=ft.TextStyle(
-						bgcolor=ft.Colors.AMBER_100 if is_highlighted else None,
-						color=ft.Colors.BLACK,
-						weight=ft.FontWeight.W_600 if is_highlighted else ft.FontWeight.W_500,
+						bgcolor=t.HIGHLIGHT if is_highlighted else None,
+						height=1.6,
+						color=t.PAPER_TEXT,
+						weight=ft.FontWeight.W_600 if is_highlighted else ft.FontWeight.W_400,
 					),
 				)
 				text_container = ft.Container(
@@ -292,6 +295,14 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 						ft.Row([
 							ft.TextField(
 								label="Note",
+								filled=True,
+								bgcolor="#FFF4CC",
+								color=t.PAPER_TEXT,
+								border_color=t.WARN,
+								focused_border_color=t.PRIMARY,
+								border_radius=10,
+								text_size=13,
+								label_style=ft.TextStyle(color=t.PAPER_MUTED),
 								value=note_value,
 								dense=True,
 								expand=True,
@@ -299,6 +310,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 							),
 							ft.TextButton(
 								"Remove",
+								style=ft.ButtonStyle(color=t.DANGER),
 								icon=ft.Icons.DELETE,
 								on_click=lambda e, section_ref=section, key=line_key: toggle_highlight(section_ref, key, False),
 							),
@@ -309,25 +321,22 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 						ft.Row([
 							ft.TextButton(
 								"Clear highlights",
+								style=ft.ButtonStyle(color=t.PAPER_MUTED),
 								icon=ft.Icons.DELETE,
 								on_click=lambda e, section_ref=section, key=str(line_index): clear_line_ranges(section_ref, key),
 							),
 						])
 					)
 				document_lines.append(text_block)
+			editing = bool(edit_mode.current and edit_mode.current.value)
 			paper = ft.Container(
 				content=ft.Column(document_lines, spacing=10),
 				col={"xs": 12, "md": 10, "lg": 8},
-				padding=ft.Padding.all(20),
-				bgcolor=ft.Colors.WHITE,
-				border_radius=8,
-				border=ft.Border.all(1, ft.Colors.GREY_300),
-				shadow=ft.BoxShadow(
-					blur_radius=10,
-					color=ft.Colors.GREY_400,
-					offset=ft.Offset(0, 2),
-					spread_radius=0,
-				),
+				padding=ft.Padding.all(16 if narrow else 28),
+				bgcolor=t.PANEL if editing else t.PAPER,
+				border_radius=14,
+				border=ft.Border.all(1, t.LINE if editing else "#E4E1D8"),
+				shadow=None if editing else ft.BoxShadow(blur_radius=28, color=t.alpha("#000000", 0.4), offset=ft.Offset(0, 10), spread_radius=0),
 			)
 			content_area.controls.append(ft.ResponsiveRow(
 				[paper],
@@ -441,54 +450,53 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 		status.value = message
 		render_content()
 
-	toolbar = ft.ResponsiveRow([
-		ft.Container(content=title_field, col={"xs": 12, "md": 4}),
-		ft.Container(
-			content=ft.Switch(
-				label="Edit content",
-				value=initial_edit_mode,
-				ref=edit_mode,
-				on_change=on_edit_mode_change,
+	toolbar = t.surface(
+		ft.ResponsiveRow([
+			ft.Container(content=title_field, col={"xs": 12, "md": 5}),
+			ft.Container(
+				content=ft.Switch(label="Edit content", value=initial_edit_mode, ref=edit_mode, on_change=on_edit_mode_change),
+				col={"xs": 6, "sm": 3, "md": 2},
 			),
-			col={"xs": 6, "sm": 3, "md": 2},
-		),
-		ft.Container(
-			content=ft.Switch(
-				label="Highlighter",
-				value=False,
-				ref=highlighter_mode,
-				on_change=on_highlighter_change,
+			ft.Container(
+				content=ft.Switch(label="Highlighter", value=False, ref=highlighter_mode, on_change=on_highlighter_change),
+				col={"xs": 6, "sm": 3, "md": 2},
 			),
-			col={"xs": 6, "sm": 3, "md": 2},
-		),
-		ft.Container(content=ft.FilledButton("Save reviewer", icon=ft.Icons.SAVE, on_click=save_reviewer_file), col={"xs": 6, "sm": 3, "md": 2}),
-		ft.Container(content=ft.TextButton("Reload", icon=ft.Icons.REFRESH, on_click=load_from_disk), col={"xs": 6, "sm": 3, "md": 2}),
-	], spacing=8, run_spacing=8)
+			ft.Container(
+				content=ft.Row([
+					t.primary_button("Save reviewer", ft.Icons.SAVE, save_reviewer_file),
+					t.ghost_button("Reload", ft.Icons.REFRESH, load_from_disk),
+				], spacing=6, wrap=True),
+				col={"xs": 12, "sm": 6, "md": 3},
+			),
+		], spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+		padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+		radius=14,
+	)
 
 	content_panel = ft.Container(
 		content=content_area,
 		expand=True,
-		bgcolor=ft.Colors.GREY_200,
-		padding=8,
-		border_radius=12,
+		bgcolor="#0E1017",
+		padding=4 if narrow else 16,
+		border_radius=16,
+		border=ft.Border.all(1, t.LINE),
 		alignment=ft.Alignment(0.0, 0.0),
 	)
 
 	heading_controls = []
 	if on_close:
-		heading_controls.append(ft.IconButton(ft.Icons.ARROW_BACK, tooltip="Back", on_click=on_close))
-	heading_controls.append(ft.Text("Document Reviewer", size=26, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_900))
+		heading_controls.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", on_close, color=t.TEXT))
+	heading_controls.append(t.page_title("Document reviewer", 20 if narrow else 24))
 	main_layout = ft.Column(
 		[
 			ft.Row(heading_controls, spacing=8, wrap=True),
 			toolbar,
-			status,
-			ft.Divider(color=ft.Colors.GREY_300),
+			ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=16, color=t.MUTED), status], spacing=8),
 			content_panel,
 		],
 		expand=True,
 		spacing=12,
-		horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+		horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
 	)
 
 	render_content()
@@ -498,8 +506,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None) -> ft.Control:
 def main(page: ft.Page):
 	file_path = sys.argv[1] if len(sys.argv) > 1 else ""
 	page.title = "Reviewer Studio"
-	page.theme_mode = ft.ThemeMode.LIGHT
-	page.bgcolor = ft.Colors.GREY_200
+	t.apply_theme(page)
 	page.padding = 12
 	page.add(build_view(page, file_path, lambda _: page.window.close()))
 	page.update()
