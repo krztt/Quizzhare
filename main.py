@@ -3,6 +3,7 @@ from pathlib import Path
 
 import flet as ft
 
+import theme as t
 from database import (
     add_material,
     create_course,
@@ -25,29 +26,59 @@ from file_handler import (
     save_reviewer,
     unique_file_path,
 )
-from file_handler import DocumentSection, ParsedDocument, parse_document, parse_quiz, save_reviewer
+
+# label, icon, accent color for each material type
+MATERIAL_KINDS = {
+    "quiz": ("Quiz", ft.Icons.QUIZ, t.SUCCESS),
+    "pdf": ("PDF", ft.Icons.PICTURE_AS_PDF, t.DANGER),
+    "revx": ("Reviewer", ft.Icons.EDIT_NOTE, t.PRIMARY),
+    "json": ("Reviewer", ft.Icons.EDIT_NOTE, t.PRIMARY),
+}
+
+
+def plural(count, word):
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
 def main(page: ft.Page):
     page.title = "Quizzhare"
-    page.theme_mode = ft.ThemeMode.DARK
+    t.apply_theme(page)
     page.padding = 0
     initialize_database()
 
     active_course_id = [None]
-    status_text = ft.Text("Ready.", color=ft.Colors.GREY_400, size=12)
-    import_actions = ft.Column(visible=False, spacing=8)
-    page_heading = ft.Text("My Courses", size=28, weight=ft.FontWeight.W_800)
-    course_grid = ft.GridView(max_extent=280, child_aspect_ratio=1.45, spacing=12, run_spacing=12, expand=True)
+    active_course_title = [""]
+    current_view = ["courses"]
+    compact = [False]
     assets_dir = Path(__file__).parent / "assets"
     imports_dir = assets_dir / "imports"
-    current_view = ["courses"]
-    material_list = ft.ListView(spacing=4, expand=True, visible=False)
     file_picker = ft.FilePicker()
 
+    # ── Shared controls ────────────────────────────────────────────────────
+    status_text = ft.Text("Ready.", color=t.MUTED, size=13, expand=True)
+    status_bar = ft.Container(
+        content=ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=16, color=t.MUTED), status_text], spacing=10),
+        padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+        bgcolor=t.PANEL,
+        border_radius=12,
+        border=ft.Border.all(1, t.LINE),
+    )
+    page_heading = t.page_title("My courses")
+    page_subtitle = t.subtitle("")
+    back_link = t.ghost_button("All courses", ft.Icons.ARROW_BACK, lambda _: show_courses(), visible=False)
+    course_grid = ft.GridView(max_extent=300, child_aspect_ratio=1.5, spacing=16, run_spacing=16, expand=True)
+    material_list = ft.ListView(spacing=10, expand=True, visible=False)
+    empty_holder = ft.Container(visible=False)
+
+    def set_heading(title, sub=""):
+        page_heading.value = title
+        page_subtitle.value = sub
+        page_subtitle.visible = bool(sub)
+
+    # ── Dialogs ────────────────────────────────────────────────────────────
     def open_rename_dialog(dialog_title, current_title, on_save):
-        title_field = ft.TextField(label="Name", value=current_title, autofocus=True)
-        error_label = ft.Text("", color=ft.Colors.RED_300, size=12, visible=False)
+        title_field = t.text_field("Name", value=current_title, autofocus=True)
+        error_label = ft.Text("", color=t.DANGER, size=12, visible=False)
 
         def show_error(message):
             error_label.value = message
@@ -68,40 +99,87 @@ def main(page: ft.Page):
 
         title_field.on_submit = save_title
 
-        page.show_dialog(ft.AlertDialog(
-            modal=True,
-            title=ft.Text(dialog_title),
-            content=ft.Column([title_field, error_label], tight=True, spacing=6),
-            actions=[
-                ft.TextButton("Cancel", on_click=lambda _: page.pop_dialog()),
-                ft.FilledButton("Save", icon=ft.Icons.SAVE, on_click=save_title),
+        page.show_dialog(t.dialog_shell(
+            dialog_title,
+            ft.Column([title_field, error_label], tight=True, spacing=6, width=340),
+            [
+                t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
+                t.primary_button("Save", ft.Icons.SAVE, save_title),
             ],
         ))
+
     def confirm_delete(dialog_title, message, on_confirm):
         def delete_record(_):
             page.pop_dialog()
             on_confirm()
 
-        page.show_dialog(ft.AlertDialog(
-            modal=True,
-            title=ft.Text(dialog_title),
-            content=ft.Text(message),
-            actions=[
-                ft.TextButton("Cancel", on_click=lambda _: page.pop_dialog()),
-                ft.FilledButton("Delete", icon=ft.Icons.DELETE, on_click=delete_record),
+        page.show_dialog(t.dialog_shell(
+            dialog_title,
+            ft.Text(message, color=t.MUTED, width=340),
+            [
+                t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
+                t.danger_button("Delete", ft.Icons.DELETE, delete_record),
             ],
         ))
 
-    def refresh_materials():
-        if active_course_id[0] is not None:
-            select_course(active_course_id[0], page_heading.value)
-        else:
-            materials = get_materials()
-            course_grid.controls = [material_tile(material) for material in materials]
-            if not course_grid.controls:
-                course_grid.controls = [ft.Text("No imported materials yet.", color=ft.Colors.GREY_400)]
-            page.update()
+    # ── Navigation state ───────────────────────────────────────────────────
+    nav_refs = {}
+    compact_hidden = []
 
+    def nav_item(key, icon, label, on_click):
+        icon_control = ft.Icon(icon, size=20, color=t.MUTED)
+        text_control = ft.Text(label, size=14, weight=ft.FontWeight.W_500, color=t.MUTED)
+        compact_hidden.append(text_control)
+        box = ft.Container(
+            content=ft.Row([icon_control, text_control], spacing=12),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=11),
+            border_radius=10,
+            ink=True,
+            on_click=on_click,
+        )
+        nav_refs[key] = (box, icon_control, text_control)
+        return box
+
+    bottom_refs = {}
+
+    def bottom_item(key, icon, label, on_click):
+        icon_control = ft.Icon(icon, size=22, color=t.MUTED)
+        text_control = ft.Text(label, size=11, weight=ft.FontWeight.W_500, color=t.MUTED)
+        box = ft.Container(
+            content=ft.Column([icon_control, text_control], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(vertical=8),
+            border_radius=10,
+            ink=True,
+            expand=True,
+            on_click=on_click,
+        )
+        bottom_refs[key] = (box, icon_control, text_control)
+        return box
+
+    def highlight_nav(key):
+        for name, (box, icon_control, text_control) in bottom_refs.items():
+            active = name == key
+            icon_control.color = t.PRIMARY if active else t.MUTED
+            text_control.color = t.TEXT if active else t.MUTED
+            text_control.weight = ft.FontWeight.W_700 if active else ft.FontWeight.W_500
+        for name, (box, icon_control, text_control) in nav_refs.items():
+            active = name == key
+            box.bgcolor = t.PRIMARY_SOFT if active else None
+            icon_control.color = t.PRIMARY if active else t.MUTED
+            text_control.color = t.TEXT if active else t.MUTED
+            text_control.weight = ft.FontWeight.W_600 if active else ft.FontWeight.W_500
+
+    def show_panels(toolbar=False, grid=False, items=False, form=False, reviewer=False, quiz=False, empty=False):
+        course_actions.visible = toolbar
+        back_link.visible = toolbar
+        course_form.visible = form
+        reviewer_maker_panel.visible = reviewer
+        quiz_maker_panel.visible = quiz
+        course_grid.visible = grid
+        material_list.visible = items
+        empty_holder.visible = empty
+
+    # ── Material tiles ─────────────────────────────────────────────────────
     def edit_material_title(material):
         def save(title):
             if update_material(material[0], title):
@@ -111,13 +189,14 @@ def main(page: ft.Page):
             return "This material no longer exists."
 
         open_rename_dialog("Rename material", material[2], save)
+
     def remove_material(material):
         def remove():
             if delete_material(material[0]):
                 status_text.value = f"Deleted material: {material[2]}"
             else:
                 status_text.value = "This material no longer exists."
-            refresh_materials()
+            refresh_current_view()
 
         confirm_delete(
             "Delete material?",
@@ -125,44 +204,75 @@ def main(page: ft.Page):
             remove,
         )
 
-    def launch_viewer(file_path, material_type):
+    def material_tile(material, course_names=None):
+        label, icon, color = MATERIAL_KINDS.get(material[3], ("File", ft.Icons.INSERT_DRIVE_FILE, t.MUTED))
+        meta = [t.pill(label, color)]
+        if course_names and material[1] in course_names:
+            meta.append(ft.Text(course_names[material[1]], size=12, color=t.MUTED))
+        tile = ft.Container(
+            content=ft.Row([
+                ft.Container(
+                    content=ft.Icon(icon, color=color, size=22),
+                    width=44,
+                    height=44,
+                    border_radius=12,
+                    bgcolor=t.alpha(color, 0.14),
+                    alignment=ft.Alignment(0, 0),
+                ),
+                ft.Column([
+                    ft.Text(material[2], size=15, weight=ft.FontWeight.W_600, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Row(meta, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ], spacing=4, expand=True),
+                ft.PopupMenuButton(
+                    icon=ft.Icons.MORE_VERT,
+                    icon_color=t.MUTED,
+                    items=[
+                        ft.PopupMenuItem(content="Rename", icon=ft.Icons.EDIT, on_click=lambda _, item=material: edit_material_title(item)),
+                        ft.PopupMenuItem(content="Delete", icon=ft.Icons.DELETE, on_click=lambda _, item=material: remove_material(item)),
+                    ],
+                ),
+            ], spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            bgcolor=t.PANEL,
+            border_radius=14,
+            border=ft.Border.all(1, t.LINE),
+            ink=True,
+            on_click=lambda _, item=material: launch_viewer(item[4], item[3], item[0]),
+        )
+
+        def hover(event):
+            tile.border = ft.Border.all(1, color if str(event.data).lower() == "true" else t.LINE)
+            tile.update()
+
+        tile.on_hover = hover
+        return tile
+
+    def launch_viewer(file_path, material_type, material_id=None):
+        if material_id is not None:
+            touch_material_opened(material_id)
+
         def return_to_main(_=None):
             page.controls.clear()
             page.title = "Quizzhare"
-            page.theme_mode = ft.ThemeMode.DARK
+            t.apply_theme(page)
             page.padding = 0
             page.add(app_layout)
-            page.update()
+            refresh_current_view()
 
         if material_type == "quiz":
             from components.quiz_card import build_view
-
-            page.theme_mode = ft.ThemeMode.DARK
-            viewer = build_view(page, file_path, return_to_main)
         else:
             from components.pdf_viewer import build_view
-
-            page.theme_mode = ft.ThemeMode.LIGHT
-            viewer = build_view(page, file_path, return_to_main)
+        viewer = build_view(page, file_path, return_to_main)
 
         page.controls.clear()
         page.title = "Quizzhare"
-        page.padding = 12
-        page.add(ft.Container(content=viewer, expand=True))
+        page.padding = 0
+        page.add(ft.SafeArea(content=ft.Container(content=viewer, padding=12 if compact[0] else 20, expand=True), expand=True))
         status_text.value = "Opened material."
         page.update()
 
-    def material_tile(material):
-        return ft.ListTile(
-            leading=ft.Icon(ft.Icons.QUIZ if material[3] == "quiz" else ft.Icons.DESCRIPTION),
-            title=ft.Text(material[2]), subtitle=ft.Text(material[3].upper()),
-            trailing=ft.PopupMenuButton(items=[
-                ft.PopupMenuItem(content="Rename", on_click=lambda _, item=material: edit_material_title(item)),
-                ft.PopupMenuItem(content="Delete", icon=ft.Icons.DELETE, on_click=lambda _, item=material: remove_material(item)),
-            ]),
-            on_click=lambda _, path=material[4], kind=material[3]: launch_viewer(path, kind),
-        )
-
+    # ── Course cards ───────────────────────────────────────────────────────
     def edit_course_title(course_id, course_title):
         def save(title):
             if any(course[0] != course_id and course[1].casefold() == title.casefold() for course in get_courses()):
@@ -170,6 +280,7 @@ def main(page: ft.Page):
             if rename_course(course_id, title):
                 status_text.value = f"Renamed course to {title}."
                 if active_course_id[0] == course_id:
+                    active_course_title[0] = title
                     page_heading.value = title
                 refresh_courses()
                 return None
@@ -181,15 +292,12 @@ def main(page: ft.Page):
         def remove():
             if delete_course(course_id):
                 status_text.value = f"Deleted course: {course_title}. Source files were kept."
-                if active_course_id[0] == course_id:
-                    current_view[0] = "courses"
-                    active_course_id[0] = None
-                    import_actions.visible = False
-                    course_actions.visible = False
-                    page_heading.value = "My Courses"
             else:
                 status_text.value = "This course no longer exists."
-            refresh_courses()
+            if active_course_id[0] == course_id:
+                show_courses()
+            else:
+                refresh_courses()
 
         confirm_delete(
             "Delete course?",
@@ -197,86 +305,137 @@ def main(page: ft.Page):
             remove,
         )
 
-    def select_course(course_id, course_title):
-        active_course_id[0] = course_id
-        current_view[0] = "course"
-        import_actions.visible = True
-        page_heading.value = course_title
-        course_actions.visible = True
-        course_form.visible = False
-        reviewer_maker_panel.visible = False
-        quiz_maker_panel.visible = False
-        course_grid.visible = False
-        material_list.visible = True
-        material_list.controls = [material_tile(material) for material in get_materials(course_id)]
-        if not material_list.controls:
-            material_list.controls = [ft.Text("No materials in this course yet.", color=ft.Colors.GREY_400)]
-        page.update()
-
     def create_course_card(course_id, course_title, material_count):
-        return ft.Container(
+        accent = t.accent_for(course_id)[0]
+        card = ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Icon(ft.Icons.FOLDER, color=ft.Colors.WHITE, size=30),
-                    ft.PopupMenuButton(items=[
-                        ft.PopupMenuItem(content="Rename", on_click=lambda _, cid=course_id, title=course_title: edit_course_title(cid, title)),
-                        ft.PopupMenuItem(content="Delete", icon=ft.Icons.DELETE, on_click=lambda _, cid=course_id, title=course_title: remove_course(cid, title)),
-                    ]),
+                    ft.Container(
+                        content=ft.Icon(ft.Icons.FOLDER_OPEN, color=accent, size=22),
+                        width=44,
+                        height=44,
+                        border_radius=12,
+                        bgcolor=t.alpha(accent, 0.16),
+                        alignment=ft.Alignment(0, 0),
+                    ),
+                    ft.PopupMenuButton(
+                        icon=ft.Icons.MORE_VERT,
+                        icon_color=t.MUTED,
+                        items=[
+                            ft.PopupMenuItem(content="Rename", icon=ft.Icons.EDIT, on_click=lambda _, cid=course_id, title=course_title: edit_course_title(cid, title)),
+                            ft.PopupMenuItem(content="Delete", icon=ft.Icons.DELETE, on_click=lambda _, cid=course_id, title=course_title: remove_course(cid, title)),
+                        ],
+                    ),
                 ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                ft.Text(course_title, size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
-                ft.Text(f"{material_count} material(s)", size=12, color=ft.Colors.WHITE_70),
+                ft.Column([
+                    ft.Text(course_title, size=18, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Row([t.pill(plural(material_count, "material"), accent)]),
+                ], spacing=8),
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-            height=150, bgcolor=ft.Colors.BLUE_700, border_radius=8, padding=12, ink=True, expand=True,
+            padding=16,
+            bgcolor=t.PANEL,
+            border_radius=18,
+            border=ft.Border.all(1, t.LINE),
+            ink=True,
+            expand=True,
             on_click=lambda _, cid=course_id, title=course_title: select_course(cid, title),
         )
 
+        def hover(event):
+            card.border = ft.Border.all(1.5, accent if str(event.data).lower() == "true" else t.LINE)
+            card.update()
+
+        card.on_hover = hover
+        return card
+
+    def add_course_tile():
+        icon = ft.Icon(ft.Icons.ADD, color=t.MUTED, size=26)
+        label = ft.Text("New course", size=14, weight=ft.FontWeight.W_600, color=t.MUTED)
+        tile = ft.Container(
+            content=ft.Column([icon, label], alignment=ft.MainAxisAlignment.CENTER, horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=6),
+            border_radius=18,
+            border=ft.Border.all(1.5, t.LINE),
+            ink=True,
+            expand=True,
+            on_click=open_course_form,
+        )
+
+        def hover(event):
+            on = str(event.data).lower() == "true"
+            tile.border = ft.Border.all(1.5, t.PRIMARY if on else t.LINE)
+            icon.color = label.color = t.PRIMARY if on else t.MUTED
+            tile.update()
+
+        tile.on_hover = hover
+        return tile
+
     def refresh_courses():
         counts = get_material_counts_by_course()
-        course_grid.visible = True
+        courses = get_courses()
+        cards = [create_course_card(c[0], c[1], counts.get(c[0], 0)) for c in courses]
+        if cards:
+            cards.append(add_course_tile())
+        course_grid.controls = cards
+        course_grid.visible = bool(cards)
         material_list.visible = False
-        course_grid.controls = [
-            create_course_card(course[0], course[1], counts.get(course[0], 0))
-            for course in get_courses()
-        ]
-        if not course_grid.controls:
-            course_grid.controls = [ft.Text("No courses yet. Create one to get started.", color=ft.Colors.GREY_400)]
+        empty_holder.content = t.empty_state(
+            ft.Icons.SCHOOL,
+            "Create your first course",
+            "Courses keep your PDFs, reviewers, and quizzes together.",
+            action=t.primary_button("New course", ft.Icons.ADD, open_course_form),
+        )
+        empty_holder.visible = not cards and not course_form.visible
+        if current_view[0] == "courses":
+            set_heading("My courses", plural(len(courses), "course") if courses else "")
         page.update()
 
-    course_name_field = ft.TextField(label="Course name", dense=True, expand=True)
-    course_form = ft.ResponsiveRow(visible=False, spacing=8, run_spacing=8)
-    reviewer_title_field = ft.TextField(label="Reviewer title", autofocus=True)
+    def select_course(course_id, course_title):
+        active_course_id[0] = course_id
+        active_course_title[0] = course_title
+        current_view[0] = "course"
+        highlight_nav("courses")
+        materials = get_materials(course_id)
+        set_heading(course_title, plural(len(materials), "material"))
+        show_panels(toolbar=True, items=True)
+        material_list.controls = [material_tile(material) for material in materials] or [
+            t.empty_state(
+                ft.Icons.FOLDER_OPEN,
+                "No materials yet",
+                "Import a PDF, reviewer, or quiz, or create one from the buttons above.",
+            )
+        ]
+        page.update()
+
+    # ── Reviewer maker ─────────────────────────────────────────────────────
+    reviewer_title_field = t.text_field("Reviewer title", autofocus=True)
     reviewer_sections = ft.Column(spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
     reviewer_section_fields = []
-    reviewer_maker_panel = ft.Column(visible=False, expand=True, spacing=12)
-    maker_return_heading = ["My Courses"]
-    quiz_title_field = ft.TextField(label="Quiz title", autofocus=True)
-    quiz_question_rows = ft.Column(spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
-    quiz_question_fields = []
-    quiz_maker_panel = ft.Column(visible=False, expand=True, spacing=12)
-    quiz_course = [None, ""]
-    quiz_status = ft.Text(color=ft.Colors.RED_300, size=12)
+    reviewer_maker_panel = ft.Column(visible=False, expand=True, spacing=14)
 
     def add_reviewer_section(_=None):
-        heading_field = ft.TextField(label="Section heading", value=f"Section {len(reviewer_section_fields) + 1}")
-        content_field = ft.TextField(
-            label="Reviewer content",
+        heading_field = t.text_field("Section heading", value=f"Section {len(reviewer_section_fields) + 1}", expand=True)
+        content_field = t.text_field(
+            "Reviewer content",
             multiline=True,
             min_lines=6,
             max_lines=18,
-            border=ft.InputBorder.OUTLINE,
         )
-        reviewer_section_fields.append((heading_field, content_field))
-        reviewer_sections.controls.append(ft.Container(
-            content=ft.Column([heading_field, content_field], spacing=8),
-            padding=12,
-            border=ft.Border.all(1, ft.Colors.OUTLINE_VARIANT),
-            border_radius=8,
-        ))
+        fields = (heading_field, content_field)
+        remove_button = t.icon_button(ft.Icons.DELETE_OUTLINE, "Remove section")
+        card = t.surface(ft.Column([ft.Row([heading_field, remove_button], spacing=8), content_field], spacing=10))
+
+        def remove_section(_):
+            reviewer_sections.controls.remove(card)
+            reviewer_section_fields.remove(fields)
+            page.update()
+
+        remove_button.on_click = remove_section
+        reviewer_section_fields.append(fields)
+        reviewer_sections.controls.append(card)
         page.update()
 
     def close_reviewer_maker(_=None):
         reviewer_maker_panel.visible = False
-        page_heading.value = maker_return_heading[0]
         refresh_current_view()
 
     def save_new_reviewer(_):
@@ -300,77 +459,78 @@ def main(page: ft.Page):
             save_reviewer(document, str(reviewer_path))
             add_material(active_course_id[0], title, "revx", str(reviewer_path))
             if active_course_id[0] is not None:
-                status_text.value = f"Saved reviewer and added it to {maker_return_heading[0]}."
+                status_text.value = f"Saved reviewer and added it to {active_course_title[0]}."
             else:
-                status_text.value = f"Saved reviewer '{title}' to Recent Materials."
+                status_text.value = f"Saved reviewer '{title}' to Recent materials."
             close_reviewer_maker()
         except OSError as error:
             status_text.value = str(error)
             page.update()
 
     def open_reviewer_maker(_):
-        maker_return_heading[0] = page_heading.value
         reviewer_title_field.value = ""
         reviewer_section_fields.clear()
         reviewer_sections.controls.clear()
         add_reviewer_section()
-        course_form.visible = False
-        quiz_maker_panel.visible = False
-        course_grid.visible = False
-        material_list.visible = False
-        reviewer_maker_panel.visible = True
-        page_heading.value = "Create Reviewer"
+        show_panels(reviewer=True)
+        set_heading("New reviewer", "Write your notes in sections. You can highlight and annotate them later.")
         page.update()
 
     reviewer_maker_panel.controls = [
         reviewer_title_field,
         ft.Row([
-            ft.Text("Sections", size=18, weight=ft.FontWeight.BOLD),
-            ft.TextButton("Add section", icon=ft.Icons.ADD, on_click=add_reviewer_section),
+            ft.Text("Sections", size=18, weight=ft.FontWeight.W_600, color=t.TEXT),
+            t.secondary_button("Add section", ft.Icons.ADD, add_reviewer_section),
         ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         reviewer_sections,
         ft.Row([
-            ft.FilledButton("Save Reviewer", icon=ft.Icons.SAVE, on_click=save_new_reviewer),
-            ft.TextButton("Cancel", on_click=close_reviewer_maker),
+            t.primary_button("Save reviewer", ft.Icons.SAVE, save_new_reviewer),
+            t.ghost_button("Cancel", on_click=close_reviewer_maker),
         ]),
     ]
 
+    # ── Quiz maker ─────────────────────────────────────────────────────────
+    quiz_title_field = t.text_field("Quiz title", autofocus=True)
+    quiz_question_rows = ft.Column(spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
+    quiz_question_fields = []
+    quiz_maker_panel = ft.Column(visible=False, expand=True, spacing=14)
+    quiz_course = [None, ""]
+    quiz_status = ft.Text(color=t.DANGER, size=13)
+
     def add_quiz_question(_=None):
-        question_field = ft.TextField(label="Question", expand=True)
-        type_field = ft.Dropdown(
-            label="Type",
+        question_field = t.text_field("Question", expand=True)
+        type_field = t.dropdown(
+            "Type",
             value="multiple_choice",
             options=[
                 ft.dropdown.Option("multiple_choice", "Multiple choice"),
                 ft.dropdown.Option("identification", "Identification"),
             ],
-            width=180,
+            width=190,
         )
-        option_fields = [ft.TextField(label=f"Option {index}", expand=True) for index in range(1, 5)]
+        option_fields = [t.text_field(f"Option {index}", expand=True) for index in range(1, 5)]
         options_row = ft.ResponsiveRow(
-            [
-                ft.Container(content=field, col={"xs": 12, "sm": 6, "lg": 3})
-                for field in option_fields
-            ],
+            [ft.Container(content=field, col={"xs": 12, "sm": 6, "lg": 3}) for field in option_fields],
             visible=type_field.value == "multiple_choice",
             spacing=8,
             run_spacing=8,
         )
-        answer_field = ft.TextField(label="Correct answer", expand=True)
-        delete_button = ft.IconButton(ft.Icons.DELETE, tooltip="Remove question")
-        row = ft.Container(
-            content=ft.Column([
+        answer_field = t.text_field(
+            "Correct answer",
+            helper_text="For multiple choice, type one of the options exactly.",
+            expand=True,
+        )
+        delete_button = t.icon_button(ft.Icons.DELETE_OUTLINE, "Remove question")
+        row = t.surface(
+            ft.Column([
                 ft.ResponsiveRow([
                     ft.Container(content=type_field, col={"xs": 12, "sm": 4}),
                     ft.Container(content=question_field, col={"xs": 10, "sm": 7}),
                     ft.Container(content=delete_button, col={"xs": 2, "sm": 1}),
-                ], spacing=8, run_spacing=8),
+                ], spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 options_row,
                 answer_field,
-            ], spacing=8),
-            padding=12,
-            border=ft.Border.all(1, ft.Colors.OUTLINE_VARIANT),
-            border_radius=8,
+            ], spacing=10),
         )
 
         def change_type(event):
@@ -399,7 +559,6 @@ def main(page: ft.Page):
 
     def close_quiz_maker(_=None):
         quiz_maker_panel.visible = False
-        page_heading.value = quiz_course[1]
         refresh_current_view()
 
     def save_new_quiz(_):
@@ -436,6 +595,7 @@ def main(page: ft.Page):
 
         quiz_path = unique_file_path(assets_dir / "exports", title, ".json", fallback="Untitled quiz")
         try:
+            quiz_path.parent.mkdir(parents=True, exist_ok=True)
             quiz_path.write_text(json.dumps({"title": title, "questions": questions}, indent=2), encoding="utf-8")
             add_material(quiz_course[0], title, "quiz", str(quiz_path))
         except OSError as error:
@@ -450,42 +610,42 @@ def main(page: ft.Page):
         status_text.value = f"Saved quiz to {saved_course_title}."
         page.update()
 
-    def open_quiz_form_inline(_):
+    def open_quiz_form(_):
         if active_course_id[0] is None:
             status_text.value = "Create or select a course before adding a quiz."
             page.update()
             return
-        quiz_course[:] = [active_course_id[0], page_heading.value]
+        quiz_course[:] = [active_course_id[0], active_course_title[0]]
         quiz_title_field.value = ""
         quiz_question_fields.clear()
         quiz_question_rows.controls.clear()
         quiz_status.value = ""
         add_quiz_question()
-        reviewer_maker_panel.visible = False
-        course_form.visible = False
-        course_grid.visible = False
-        quiz_maker_panel.visible = True
-        page_heading.value = "Create Quiz"
+        show_panels(quiz=True)
+        set_heading("New quiz", f"Saving to {active_course_title[0]}")
         page.update()
 
     quiz_maker_panel.controls = [
         quiz_title_field,
         ft.Row([
-            ft.Text("Questions", size=18, weight=ft.FontWeight.BOLD),
-            ft.TextButton("Add question", icon=ft.Icons.ADD, on_click=add_quiz_question),
+            ft.Text("Questions", size=18, weight=ft.FontWeight.W_600, color=t.TEXT),
+            t.secondary_button("Add question", ft.Icons.ADD, add_quiz_question),
         ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
         quiz_question_rows,
         quiz_status,
         ft.Row([
-            ft.FilledButton("Save Quiz", icon=ft.Icons.SAVE, on_click=save_new_quiz),
-            ft.TextButton("Cancel", on_click=close_quiz_maker),
+            t.primary_button("Save quiz", ft.Icons.SAVE, save_new_quiz),
+            t.ghost_button("Cancel", on_click=close_quiz_maker),
         ], wrap=True),
     ]
+
+    # ── Course form ────────────────────────────────────────────────────────
+    course_name_field = t.text_field("Course name", dense=True, expand=True)
 
     def close_course_form():
         course_name_field.value = ""
         course_form.visible = False
-        page.update()
+        refresh_courses()
 
     def add_new_course(_):
         name = (course_name_field.value or "").strip()
@@ -495,18 +655,22 @@ def main(page: ft.Page):
             status_text.value = "A course with that name already exists."
         else:
             create_course(name)
-            close_course_form()
             status_text.value = f"Created course: {name}"
-            refresh_courses()
+            close_course_form()
             return
         page.update()
 
-    course_form.controls = [
-        ft.Container(content=course_name_field, col={"xs": 12, "md": 8}),
-        ft.Container(content=ft.FilledButton("Add", icon=ft.Icons.CHECK, on_click=add_new_course), col={"xs": 6, "md": 2}),
-        ft.Container(content=ft.TextButton("Cancel", on_click=lambda _: close_course_form()), col={"xs": 6, "md": 2}),
-    ]
+    course_name_field.on_submit = add_new_course
+    course_form = t.surface(
+        ft.ResponsiveRow([
+            ft.Container(content=course_name_field, col={"xs": 12, "md": 8}),
+            ft.Container(content=t.primary_button("Create course", ft.Icons.CHECK, add_new_course), col={"xs": 6, "md": 2}),
+            ft.Container(content=t.ghost_button("Cancel", on_click=lambda _: close_course_form()), col={"xs": 6, "md": 2}),
+        ], spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        visible=False,
+    )
 
+    # ── Imports ────────────────────────────────────────────────────────────
     async def import_file(_):
         if active_course_id[0] is None:
             status_text.value = "Create or select a course before importing material."
@@ -521,7 +685,7 @@ def main(page: ft.Page):
                 stored_path = copy_into_storage(files[0].path, imports_dir, document.title, managed_root=assets_dir)
                 add_material(active_course_id[0], document.title, document.file_type.lower(), str(stored_path))
                 status_text.value = f"Imported material: {document.title}"
-                select_course(active_course_id[0], page_heading.value)
+                select_course(active_course_id[0], active_course_title[0])
             except (OSError, ValueError) as error:
                 status_text.value = str(error)
         page.update()
@@ -540,70 +704,54 @@ def main(page: ft.Page):
                 stored_path = copy_into_storage(files[0].path, assets_dir / "exports", quiz["title"], managed_root=assets_dir)
                 add_material(active_course_id[0], quiz["title"], "quiz", str(stored_path))
                 status_text.value = f"Imported quiz: {quiz['title']}"
-                select_course(active_course_id[0], page_heading.value)
+                select_course(active_course_id[0], active_course_title[0])
             except (OSError, ValueError) as error:
                 status_text.value = str(error)
         page.update()
 
+    # ── Top-level views ────────────────────────────────────────────────────
     def show_courses(_=None):
         active_course_id[0] = None
         current_view[0] = "courses"
-        import_actions.visible = False
-        page_heading.value = "My Courses"
-        course_actions.visible = False
-        course_form.visible = False
-        reviewer_maker_panel.visible = False
-        quiz_maker_panel.visible = False
+        highlight_nav("courses")
+        show_panels()
         refresh_courses()
 
     def show_recent(_=None):
         active_course_id[0] = None
         current_view[0] = "recent"
-        import_actions.visible = False
-        page_heading.value = "Recent Materials"
-        course_actions.visible = False
-        course_form.visible = False
-        reviewer_maker_panel.visible = False
-        quiz_maker_panel.visible = False
-        course_grid.visible = False
-        material_list.visible = True
-        material_list.controls = [
-            material_tile(material) for material in get_materials(order_by_recent=True)
-        ] or [ft.Text("No imported materials yet.", color=ft.Colors.GREY_400)]
+        highlight_nav("recent")
+        materials = get_materials(order_by_recent=True)
+        course_names = {course[0]: course[1] for course in get_courses()}
+        set_heading("Recent materials", plural(len(materials), "material") if materials else "")
+        show_panels(items=True)
+        material_list.controls = [material_tile(material, course_names) for material in materials] or [
+            t.empty_state(ft.Icons.HISTORY, "Nothing here yet", "Materials you add or open will show up here.")
+        ]
         page.update()
 
     def show_shared(_=None):
         active_course_id[0] = None
         current_view[0] = "shared"
-        import_actions.visible = False
-        page_heading.value = "Shared with Me"
-        course_actions.visible = False
-        course_form.visible = False
-        reviewer_maker_panel.visible = False
-        quiz_maker_panel.visible = False
-        course_grid.visible = False
-        material_list.visible = True
-        material_list.controls = [ft.Text("Shared materials will appear here.", color=ft.Colors.GREY_400)]
+        highlight_nav("shared")
+        set_heading("Shared with me")
+        show_panels(items=True)
+        material_list.controls = [
+            t.empty_state(ft.Icons.PEOPLE_OUTLINE, "Nothing shared yet", "Materials other people share with you will appear here.")
+        ]
         page.update()
 
-    def open_course_form(_):
+    def open_course_form(_=None):
         active_course_id[0] = None
         current_view[0] = "courses"
-        import_actions.visible = False
-        page_heading.value = "My Courses"
-        course_actions.visible = False
-        reviewer_maker_panel.visible = False
-        quiz_maker_panel.visible = False
-        course_form.visible = True
+        highlight_nav("courses")
+        show_panels(form=True)
         course_name_field.focus()
         refresh_courses()
 
-    def open_quiz_form(_):
-        open_quiz_form_inline(_)
-    
     def refresh_current_view():
         if current_view[0] == "course" and active_course_id[0] is not None:
-            select_course(active_course_id[0], page_heading.value)
+            select_course(active_course_id[0], active_course_title[0])
         elif current_view[0] == "recent":
             show_recent()
         elif current_view[0] == "shared":
@@ -611,103 +759,118 @@ def main(page: ft.Page):
         else:
             show_courses()
 
-    def refresh_materials():
-        refresh_current_view()
-    
-    def launch_viewer(file_path, material_type, material_id=None):
-        if material_id is not None:
-            touch_material_opened(material_id)
-
-        def return_to_main(_=None):
-            page.controls.clear()
-            page.title = "Quizzhare"
-            page.theme_mode = ft.ThemeMode.DARK
-            page.padding = 0
-            page.add(app_layout)
-            refresh_current_view()
-
-        if material_type == "quiz":
-            from components.quiz_card import build_view
-
-            page.theme_mode = ft.ThemeMode.DARK
-            viewer = build_view(page, file_path, return_to_main)
-        else:
-            from components.pdf_viewer import build_view
-
-            page.theme_mode = ft.ThemeMode.LIGHT
-            viewer = build_view(page, file_path, return_to_main)
-
-        page.controls.clear()
-        page.title = "Quizzhare"
-        page.padding = 12
-        page.add(ft.Container(content=viewer, expand=True))
-        status_text.value = "Opened material."
-        page.update()
-
-    def material_tile(material):
-        return ft.ListTile(
-            leading=ft.Icon(ft.Icons.QUIZ if material[3] == "quiz" else ft.Icons.DESCRIPTION),
-            title=ft.Text(material[2]), subtitle=ft.Text(material[3].upper()),
-            trailing=ft.PopupMenuButton(items=[
-                ft.PopupMenuItem(content="Rename", on_click=lambda _, item=material: edit_material_title(item)),
-                ft.PopupMenuItem(content="Delete", icon=ft.Icons.DELETE, on_click=lambda _, item=material: remove_material(item)),
-            ]),
-            on_click=lambda _, item=material: launch_viewer(item[4], item[3], item[0]),
-        )
-
+    # ── Course toolbar ─────────────────────────────────────────────────────
     course_actions = ft.Row([
-        ft.FilledButton("New Course", icon=ft.Icons.ADD, on_click=open_course_form),
-        ft.FilledButton("Add Quiz", icon=ft.Icons.QUIZ, on_click=open_quiz_form),
-        ft.FilledButton("Create Reviewer", icon=ft.Icons.EDIT_DOCUMENT, on_click=open_reviewer_maker),
-    ], visible=False, wrap=True, spacing=8)
+        t.primary_button("Import file", ft.Icons.FILE_UPLOAD, import_file),
+        t.secondary_button("Import quiz", ft.Icons.UPLOAD_FILE, import_quiz),
+        t.secondary_button("New quiz", ft.Icons.QUIZ, open_quiz_form),
+        t.secondary_button("New reviewer", ft.Icons.EDIT_DOCUMENT, open_reviewer_maker),
+    ], visible=False, wrap=True, spacing=8, run_spacing=8)
 
-    import_actions = ft.ResponsiveRow([
-        ft.Container(content=ft.FilledButton("Import Material", icon=ft.Icons.DOWNLOAD, on_click=import_file), col={"xs": 6, "md": 12}),
-        ft.Container(content=ft.FilledButton("Import Quiz", icon=ft.Icons.QUIZ, on_click=import_quiz), col={"xs": 6, "md": 12}),
-    ], visible=False, spacing=6, run_spacing=6)
+    # ── Sidebar ────────────────────────────────────────────────────────────
+    brand_text = ft.Text("Quizzhare", size=20, weight=ft.FontWeight.W_700, color=t.TEXT)
+    compact_hidden.append(brand_text)
+    brand = ft.Row([
+        ft.Container(
+            content=ft.Icon(ft.Icons.SCHOOL, color="#0E1226", size=22),
+            width=40,
+            height=40,
+            border_radius=12,
+            bgcolor=t.PRIMARY,
+            alignment=ft.Alignment(0, 0),
+        ),
+        brand_text,
+    ], spacing=12)
 
+    new_course_full = t.primary_button("New course", ft.Icons.ADD, open_course_form, expand=True)
     sidebar = ft.Container(
-        content=ft.ResponsiveRow([
-            ft.Container(
-                content=ft.Text("Quizzhare", size=20, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_200),
-                col={"xs": 12},
-            ),
-            ft.TextButton("My Courses", icon=ft.Icons.FOLDER_SPECIAL, on_click=show_courses, col={"xs": 6, "md": 12}),
-            ft.TextButton("Create course", icon=ft.Icons.ADD, on_click=open_course_form, col={"xs": 6, "md": 12}),
-            ft.TextButton("Recent Materials", icon=ft.Icons.HISTORY, on_click=show_recent, col={"xs": 6, "md": 12}),
-            ft.TextButton("Shared with Me", icon=ft.Icons.PEOPLE, on_click=show_shared, col={"xs": 6, "md": 12}),
-            ft.Container(content=import_actions, col={"xs": 12}),
-            ft.Container(content=status_text, col={"xs": 12}),
-        ], spacing=4, run_spacing=4),
-        bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
-        padding=12,
-        col={"xs": 12, "md": 4, "lg": 3},
+        content=ft.Column([
+            brand,
+            ft.Container(height=6),
+            ft.Row([new_course_full]),
+            ft.Container(height=6),
+            nav_item("courses", ft.Icons.FOLDER_SPECIAL, "My courses", show_courses),
+            nav_item("recent", ft.Icons.HISTORY, "Recent materials", show_recent),
+            nav_item("shared", ft.Icons.PEOPLE_OUTLINE, "Shared with me", show_shared),
+        ], spacing=4),
+        width=248,
+        padding=16,
+        bgcolor=t.PANEL,
+        border=ft.Border(right=ft.BorderSide(1, t.LINE)),
     )
 
+    # ── Main layout ────────────────────────────────────────────────────────
+    mobile_new_course = ft.IconButton(
+        ft.Icons.ADD,
+        tooltip="New course",
+        on_click=open_course_form,
+        visible=False,
+        icon_color="#0E1226",
+        style=ft.ButtonStyle(bgcolor=t.PRIMARY, shape=ft.RoundedRectangleBorder(radius=12)),
+    )
     main_content = ft.Container(
         content=ft.Column([
-            page_heading,
+            back_link,
+            ft.Row([ft.Column([page_heading, page_subtitle], spacing=2, expand=True), mobile_new_course], vertical_alignment=ft.CrossAxisAlignment.CENTER),
             course_actions,
             course_form,
             reviewer_maker_panel,
             quiz_maker_panel,
+            empty_holder,
             course_grid,
             material_list,
+            status_bar,
         ], expand=True, spacing=16),
         expand=True,
-        padding=16,
-        col={"xs": 12, "md": 8, "lg": 9},
+        padding=ft.Padding.symmetric(horizontal=32, vertical=24),
     )
 
-    app_layout = ft.ResponsiveRow(
-        [sidebar, main_content],
-        columns=12,
-        spacing=0,
-        run_spacing=8,
+    bottom_bar = ft.Container(
+        content=ft.Row([
+            bottom_item("courses", ft.Icons.FOLDER_SPECIAL, "Courses", show_courses),
+            bottom_item("recent", ft.Icons.HISTORY, "Recent", show_recent),
+            bottom_item("shared", ft.Icons.PEOPLE_OUTLINE, "Shared", show_shared),
+        ], spacing=4),
+        padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+        bgcolor=t.PANEL,
+        border=ft.Border(top=ft.BorderSide(1, t.LINE)),
+        visible=False,
+    )
+
+    app_layout = ft.SafeArea(
+        content=ft.Column([
+            ft.Row(
+                [sidebar, main_content],
+                expand=True,
+                spacing=0,
+                vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+            ),
+            bottom_bar,
+        ], expand=True, spacing=0),
         expand=True,
     )
+
+    def apply_layout(_=None, update=True):
+        narrow = (page.width or 1000) < 720
+        compact[0] = narrow
+        sidebar.visible = not narrow
+        bottom_bar.visible = narrow
+        mobile_new_course.visible = narrow
+        main_content.padding = ft.Padding.symmetric(horizontal=16 if narrow else 32, vertical=12 if narrow else 24)
+        page_heading.size = 22 if narrow else 28
+        course_grid.max_extent = 520 if narrow else 300
+        course_grid.child_aspect_ratio = 2.8 if narrow else 1.5
+        course_grid.spacing = course_grid.run_spacing = 12 if narrow else 16
+        course_actions.wrap = not narrow
+        course_actions.scroll = ft.ScrollMode.AUTO if narrow else None
+        if update:
+            page.update()
+
+    page.on_resize = apply_layout
+    apply_layout(update=False)
+    highlight_nav("courses")
     page.add(app_layout)
-    refresh_courses()
+    show_courses()
 
 
 if __name__ == "__main__":
