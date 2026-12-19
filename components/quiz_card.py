@@ -43,10 +43,10 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 
 	# ── Option tiles (multiple choice) ─────────────────────────────────────
 	def paint_options(correct=None):
-		for option, (tile, marker) in option_tiles.items():
-			is_selected = selected[0] == option
+		for idx, (tile, marker, option_text) in option_tiles.items():
+			is_selected = selected[0] == idx
 			if correct is not None:
-				if option == correct:
+				if option_text == correct:
 					tile.bgcolor, tile.border = t.SUCCESS_SOFT, ft.Border.all(1.5, t.SUCCESS)
 					marker.name, marker.color = ft.Icons.CHECK_CIRCLE, t.SUCCESS
 				elif is_selected:
@@ -62,14 +62,14 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 				tile.bgcolor, tile.border = t.PANEL, ft.Border.all(1.5, t.LINE)
 				marker.name, marker.color = ft.Icons.RADIO_BUTTON_UNCHECKED, t.MUTED
 
-	def choose(option):
+	def choose(idx):
 		if submitted[0]:
 			return
-		selected[0] = option
+		selected[0] = idx
 		paint_options()
 		page.update()
 
-	def make_option(option):
+	def make_option(idx, option):
 		marker = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, color=t.MUTED, size=22)
 		tile = ft.Container(
 			content=ft.Row([marker, ft.Text(option, size=15, color=t.TEXT, expand=True)], spacing=12),
@@ -78,9 +78,9 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 			bgcolor=t.PANEL,
 			border=ft.Border.all(1.5, t.LINE),
 			ink=True,
-			on_click=lambda _, value=option: choose(value),
+			on_click=lambda _, i=idx: choose(i),
 		)
-		option_tiles[option] = (tile, marker)
+		option_tiles[idx] = (tile, marker, option)
 		return tile
 
 	# ── Question flow ──────────────────────────────────────────────────────
