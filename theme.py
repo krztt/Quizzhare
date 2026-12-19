@@ -23,7 +23,53 @@ PAPER = "#FBFAF7"       # reading surface in the reviewer
 PAPER_TEXT = "#1B1D26"
 PAPER_MUTED = "#6A6F80"
 HIGHLIGHT = "#FFE9A8"
+SEPIA = "#F4EAD5"
+SEPIA_TEXT = "#3B2F1E"
+SEPIA_MUTED = "#7A6A52"
+SEPIA_BORDER = "#DECFA9"
 
+DARK_PAPER = "#1B1E29"
+DARK_PAPER_TEXT = "#ECEEF5"
+DARK_PAPER_MUTED = "#9097AD"
+DARK_PAPER_BORDER = "#2E3347"
+
+# (light_bg, dark_bg, accent/swatch)
+HIGHLIGHT_PALETTE = {
+    "yellow": ("#FFE9A8", "#5C4710", "#F0B429"),
+    "green": ("#C6F0D8", "#184735", "#38B886"),
+    "pink": ("#FFD1DC", "#5A2134", "#E86A8C"),
+    "blue": ("#CFE2FF", "#1F3B66", "#5E9CFF"),
+}
+
+PAPER_THEMES = {
+    "paper": {
+        "label": "Paper",
+        "bg": PAPER,
+        "text": PAPER_TEXT,
+        "muted": PAPER_MUTED,
+        "border": "#E4E1D8",
+        "dark": False,
+        "note_bg": "#FFF4CC",
+    },
+    "sepia": {
+        "label": "Sepia",
+        "bg": SEPIA,
+        "text": SEPIA_TEXT,
+        "muted": SEPIA_MUTED,
+        "border": SEPIA_BORDER,
+        "dark": False,
+        "note_bg": "#EFE1BE",
+    },
+    "dark": {
+        "label": "Dark",
+        "bg": DARK_PAPER,
+        "text": DARK_PAPER_TEXT,
+        "muted": DARK_PAPER_MUTED,
+        "border": DARK_PAPER_BORDER,
+        "dark": True,
+        "note_bg": "#252A3A",
+    },
+}
 # Each course gets its own accent so the grid is easy to scan.
 COURSE_ACCENTS = [
     ("#6C8CFF", "#3A55C9"),

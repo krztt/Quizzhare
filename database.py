@@ -37,6 +37,9 @@ def initialize_database():
                 material_type TEXT NOT NULL,
                 file_path TEXT,
                 last_opened_at TIMESTAMP,
+                last_page INTEGER DEFAULT 1,
+                last_mode TEXT DEFAULT 'study',
+                last_section_id TEXT,
                 FOREIGN KEY(course_id) REFERENCES courses(id) ON DELETE CASCADE
             )
         ''')
@@ -44,8 +47,15 @@ def initialize_database():
         columns = {
             row[1] for row in cursor.execute("PRAGMA table_info(materials)").fetchall()
         }
-        if "last_opened_at" not in columns:
-            cursor.execute("ALTER TABLE materials ADD COLUMN last_opened_at TIMESTAMP")
+        migrations = [
+            ("last_opened_at", "ALTER TABLE materials ADD COLUMN last_opened_at TIMESTAMP"),
+            ("last_page", "ALTER TABLE materials ADD COLUMN last_page INTEGER DEFAULT 1"),
+            ("last_mode", "ALTER TABLE materials ADD COLUMN last_mode TEXT DEFAULT 'study'"),
+            ("last_section_id", "ALTER TABLE materials ADD COLUMN last_section_id TEXT"),
+        ]
+        for col_name, statement in migrations:
+            if col_name not in columns:
+                cursor.execute(statement)
 
 
 def create_course(course_name):
@@ -88,6 +98,50 @@ def add_material(course_id, title, material_type, file_path):
             (course_id, title, material_type, file_path),
         )
         return cursor.lastrowid
+
+
+def get_material(material_id):
+    with _connection() as conn:
+        return conn.execute(
+            "SELECT id, course_id, title, material_type, file_path, "
+            "last_opened_at, last_page, last_mode, last_section_id "
+            "FROM materials WHERE id = ?",
+            (material_id,),
+        ).fetchone()
+
+
+def get_material_progress(material_id):
+    row = get_material(material_id)
+    if not row:
+        return {"last_page": 1, "last_mode": "", "last_section_id": None}
+    return {
+        "last_page": int(row[6] or 1),
+        "last_mode": row[7] or "",
+        "last_section_id": row[8],
+    }
+
+
+def update_material_progress(material_id, last_page=None, last_mode=None, last_section_id=None):
+    updates = []
+    params = []
+    if last_page is not None:
+        updates.append("last_page = ?")
+        params.append(max(1, int(last_page)))
+    if last_mode is not None:
+        updates.append("last_mode = ?")
+        params.append(str(last_mode))
+    if last_section_id is not None:
+        updates.append("last_section_id = ?")
+        params.append(last_section_id or None)
+    if not updates:
+        return False
+    params.append(material_id)
+    with _connection() as conn:
+        cursor = conn.execute(
+            f"UPDATE materials SET {', '.join(updates)} WHERE id = ?",
+            tuple(params),
+        )
+        return cursor.rowcount > 0
 
 
 def update_material(material_id, title):
@@ -133,6 +187,20 @@ def get_materials(course_id=None, order_by_recent=False):
         query += " ORDER BY (last_opened_at IS NULL) ASC, last_opened_at DESC, id DESC"
     else:
         query += " ORDER BY id DESC"
+    with _connection() as conn:
+        return conn.execute(query, params).fetchall()
+
+
+def get_quizzes(course_id=None):
+    query = (
+        "SELECT id, course_id, title, material_type, file_path FROM materials "
+        "WHERE material_type = 'quiz'"
+    )
+    params = ()
+    if course_id is not None:
+        query += " AND course_id = ?"
+        params = (course_id,)
+    query += " ORDER BY id DESC"
     with _connection() as conn:
         return conn.execute(query, params).fetchall()
 

@@ -207,6 +207,8 @@ def main(page: ft.Page):
     def material_tile(material, course_names=None):
         label, icon, color = MATERIAL_KINDS.get(material[3], ("File", ft.Icons.INSERT_DRIVE_FILE, t.MUTED))
         meta = [t.pill(label, color)]
+        if material[3] == "pdf" and material[4] and Path(material[4]).with_suffix(".revx").exists():
+            meta.append(t.pill("Notes", t.WARN))
         if course_names and material[1] in course_names:
             meta.append(ft.Text(course_names[material[1]], size=12, color=t.MUTED))
         tile = ft.Container(
@@ -256,14 +258,21 @@ def main(page: ft.Page):
             page.title = "Quizzhare"
             t.apply_theme(page)
             page.padding = 0
+            page.on_resize = apply_layout
+            page.on_keyboard_event = None
             page.add(app_layout)
+            apply_layout(update=False)
             refresh_current_view()
+
+        page.on_resize = None
+        page.on_keyboard_event = None
 
         if material_type == "quiz":
             from components.quiz_card import build_view
+            viewer = build_view(page, file_path, return_to_main)
         else:
             from components.pdf_viewer import build_view
-        viewer = build_view(page, file_path, return_to_main)
+            viewer = build_view(page, file_path, return_to_main, material_id=material_id)
 
         page.controls.clear()
         page.title = "Quizzhare"
@@ -604,9 +613,8 @@ def main(page: ft.Page):
             return
 
         quiz_status.value = ""
-        saved_course_id, saved_course_title = quiz_course
+        saved_course_title = quiz_course[1]
         close_quiz_maker()
-        select_course(saved_course_id, saved_course_title)
         status_text.value = f"Saved quiz to {saved_course_title}."
         page.update()
 
