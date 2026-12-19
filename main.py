@@ -517,7 +517,7 @@ def main(page: ft.Page):
         )
         answer_field = t.text_field(
             "Correct answer",
-            helper_text="For multiple choice, type one of the options exactly.",
+            helper="For multiple choice, type one of the options exactly.",
             expand=True,
         )
         delete_button = t.icon_button(ft.Icons.DELETE_OUTLINE, "Remove question")

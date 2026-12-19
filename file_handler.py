@@ -117,9 +117,17 @@ class ParsedDocument:
 	def sync_annotations(self):
 		self.annotations = {}
 		self.highlights = {}
+		used_keys: set[str] = set()
 		for section in self.sections:
-			self.annotations[section.heading] = dict(section.notes)
-			self.highlights[section.heading] = set(section.highlights)
+			base = str(section.heading).strip() or "Untitled section"
+			key = base
+			suffix = 2
+			while key in used_keys:
+				key = f"{base} ({suffix})"
+				suffix += 1
+			used_keys.add(key)
+			self.annotations[key] = dict(section.notes)
+			self.highlights[key] = set(section.highlights)
 
 
 def parse_quiz(file_path: str) -> dict:
