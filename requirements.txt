@@ -7,3 +7,6 @@ pypdf>=5.0.0
 
 # Testing (dev dependency)
 pytest>=8.0.0
+
+
+pypdfium2 pillow
