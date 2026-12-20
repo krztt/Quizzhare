@@ -669,7 +669,7 @@ def main(page: ft.Page):
         elif any(course[1].casefold() == name.casefold() for course in get_courses()):
             status_text.value = "A course with that name already exists."
         else:
-            create_course(name)
+            add_course(name)
             status_text.value = f"Created course: {name}"
             close_course_form()
             return
