@@ -6,6 +6,13 @@ import sys
 import flet as ft
 
 import theme as t
+from components.study_modes import (
+	ClozeController,
+	CornellController,
+	FlashcardsController,
+	PomodoroController,
+	open_pdf_export_dialog,
+)
 from database import (
 	add_material,
 	get_courses,
@@ -19,6 +26,7 @@ from file_handler import (
 	HIGHLIGHT_COLORS,
 	HighlightEntry,
 	ParsedDocument,
+	SUPPORTED_REVIEW_MODES,
 	append_question_to_quiz,
 	get_pdf_outline,
 	get_pdf_page_count,
@@ -35,9 +43,14 @@ from file_handler import (
 )
 
 
-def empty_document(file_path: str = "") -> ParsedDocument:
+def empty_document(file_path: str = "", preferred_mode: str = "study") -> ParsedDocument:
 	base_name = Path(file_path).stem if file_path else "Untitled reviewer"
-	document = ParsedDocument(base_name, "REVX", [DocumentSection("Section 1", ["Start writing your notes here."])])
+	document = ParsedDocument(
+		base_name,
+		"REVX",
+		[DocumentSection("Section 1", ["Start writing your notes here."])],
+		preferred_mode=preferred_mode if preferred_mode in SUPPORTED_REVIEW_MODES else "study",
+	)
 	document.sync_annotations()
 	return document
 
@@ -209,7 +222,13 @@ def _color_swatch(color_name: str, selected: bool, on_click, size: int = 20) -> 
 	)
 
 
-def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: int | None = None) -> ft.Control:
+def build_view(
+	page: ft.Page,
+	file_path: str = "",
+	on_close=None,
+	material_id: int | None = None,
+	initial_mode: str | None = None,
+) -> ft.Control:
 	assets_dir = Path(__file__).parent.parent / "assets"
 	reviewers_dir = assets_dir / "reviewers"
 	exports_dir = assets_dir / "exports"
@@ -244,23 +263,27 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			return len(document.sections)
 		return max(1, len(document.sections))
 
+	def _resolve_initial_mode() -> str:
+		for candidate in (
+			initial_mode,
+			saved_progress.get("last_mode"),
+			document.preferred_mode if loaded_existing else None,
+		):
+			if candidate in SUPPORTED_REVIEW_MODES:
+				if candidate == "page" and not pdf_available:
+					continue
+				return candidate
+		if pdf_available and loaded_existing:
+			return "page"
+		return "study"
+
 	narrow = [(page.width or 1000) < 760]
 	last_resize_width = [page.width or 1000]
 	is_closed = [False]
 	dirty = [False]
 
-	# Choose initial viewing mode
-	if saved_progress["last_mode"] == "page" and pdf_available:
-		initial_view_mode = "page"
-	elif saved_progress["last_mode"] == "study":
-		initial_view_mode = "study"
-	elif pdf_available and loaded_existing:
-		initial_view_mode = "page"
-	else:
-		initial_view_mode = "study"
-
-	view_mode = [initial_view_mode]
-	edit_mode = [not loaded_existing]
+	view_mode = [_resolve_initial_mode()]
+	edit_mode = [not loaded_existing and view_mode[0] == "study"]
 	show_all_sections = [not document.is_paginated]
 	highlighter_mode = [False]
 	active_color = ["yellow"]
@@ -275,7 +298,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 	pending_selection: list[tuple[DocumentSection, str, int, int, str]] = []
 	section_edit_baselines: dict[int, tuple[list[str], list[str], dict[str, tuple[int | None, int | None, str]]]] = {}
 	content_field_refs: dict[int, ft.TextField] = {}
-	png_cache: dict[tuple[int, int], bytes] = {}
+	png_cache: dict[tuple[int, int, int], bytes] = {}
 	render_token = [0]
 
 	# Search state
@@ -283,6 +306,11 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 	search_query = [""]
 	search_matches: list[tuple[DocumentSection, int, int, int]] = []
 	search_index = [0]
+
+	# Strategy controllers
+	cloze_ctrl = ClozeController()
+	cornell_ctrl = CornellController()
+	cards_ctrl = FlashcardsController(page, material_id)
 
 	# Preserve & restore page-level handlers cleanly
 	prev_on_resize = page.on_resize
@@ -311,10 +339,19 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 	search_count_label = ft.Text("", color=t.MUTED, size=12)
 	search_bar = ft.Container(visible=False)
 
-	mode_bar = ft.Row(spacing=6)
+	mode_bar = ft.Row(spacing=4)
 	header_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
-	sub_toolbar = ft.Container(padding=ft.Padding.symmetric(horizontal=14, vertical=8), bgcolor=t.PANEL, border_radius=12, border=ft.Border.all(1, t.LINE))
-	content_area = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+	sub_toolbar = ft.Container(
+		padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+		bgcolor=t.PANEL,
+		border_radius=12,
+		border=ft.Border.all(1, t.LINE),
+	)
+	content_area = ft.ListView(
+		spacing=12,
+		expand=True,
+		scroll=ft.ScrollMode.AUTO,
+	)
 	page_image_holder = ft.Container(alignment=ft.Alignment(0, 0), padding=8)
 	page_note_field = ft.TextField(
 		label="Page note",
@@ -328,7 +365,11 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		expand=True,
 	)
 	page_view_scroll_h = ft.Row([page_image_holder], scroll=ft.ScrollMode.AUTO, alignment=ft.MainAxisAlignment.CENTER)
-	page_view_container = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+	page_view_container = ft.ListView(
+		spacing=12,
+		expand=True,
+		scroll=ft.ScrollMode.AUTO,
+	)
 	drawer_container = ft.Container(
 		width=320,
 		visible=False,
@@ -356,6 +397,23 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			except Exception:
 				pass
 
+	pomodoro = PomodoroController(
+		page,
+		material_id=material_id,
+		get_mode=lambda: view_mode[0],
+		initial_preset=document.pomodoro_preset,
+		on_preset_change=lambda preset: (setattr(document, "pomodoro_preset", preset), set_dirty(True, update_now=True)),
+		on_status=lambda msg: set_status(msg, update_now=True),
+	)
+
+	def _section_for_page(page_num: int) -> DocumentSection | None:
+		for sec in document.sections:
+			if sec.page_number == page_num:
+				return sec
+		if 1 <= page_num <= len(document.sections):
+			return document.sections[page_num - 1]
+		return document.sections[0] if document.sections else None
+
 	def persist_progress():
 		if material_id is None:
 			return
@@ -369,14 +427,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			)
 		except Exception:
 			pass
-
-	def _section_for_page(page_num: int) -> DocumentSection | None:
-		for sec in document.sections:
-			if sec.page_number == page_num:
-				return sec
-		if 1 <= page_num <= len(document.sections):
-			return document.sections[page_num - 1]
-		return document.sections[0] if document.sections else None
 
 	def capture_edit_baselines():
 		section_edit_baselines.clear()
@@ -392,7 +442,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		capture_edit_baselines()
 
 	def reconcile_section_entries(section: DocumentSection) -> int:
-		"""Keep valid highlights/notes after editing; return count of unrecoverable orphaned entries."""
 		section.ensure_line_ids()
 		baseline = section_edit_baselines.get(id(section))
 		base_lines = baseline[0] if baseline else []
@@ -458,10 +507,17 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		count = document.annotation_count()
 		highlight_badge.value = str(count) if count else ""
 
+	def _current_course_id() -> int | None:
+		if material_id is None:
+			return None
+		mat = get_material(material_id)
+		return mat[1] if mat else None
+
 	# ── Cleanup & close ────────────────────────────────────────────────────
 	def finalize_close(_=None):
 		is_closed[0] = True
 		render_token[0] += 1
+		pomodoro.dispose()
 		persist_progress()
 		page.on_resize = prev_on_resize
 		page.on_keyboard_event = prev_on_keyboard
@@ -472,6 +528,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		if not dirty[0]:
 			finalize_close()
 			return
+
 		def save_and_close(_):
 			page.pop_dialog()
 			perform_save(on_success=finalize_close)
@@ -482,7 +539,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 
 		page.show_dialog(t.dialog_shell(
 			"Unsaved changes",
-			ft.Text("You have unsaved highlights, notes, or edits. Save before leaving?", color=t.MUTED, width=360),
+			ft.Text("You have unsaved highlights, notes, cues, cards, or edits. Save before leaving?", color=t.MUTED, width=360),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.danger_button("Discard", ft.Icons.DELETE_OUTLINE, discard_and_close),
@@ -497,6 +554,8 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		for section in document.sections:
 			for entry in section.entries:
 				entry.note = entry.note.strip()
+			section.cue_questions = [q.strip() for q in section.cue_questions if q.strip()]
+			section.summary = section.summary.strip()
 		document.page_notes = {k: v.strip() for k, v in document.page_notes.items() if v.strip()}
 		document.sync_annotations()
 		try:
@@ -568,6 +627,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		current_page[0] = max(1, min(current_page[0], _max_pages()))
 		pending_selection.clear()
 		expanded_partial_ids.clear()
+		cards_ctrl._last_card_count = -1
 		set_dirty(False)
 		if edit_mode[0]:
 			capture_edit_baselines()
@@ -582,6 +642,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		if not dirty[0]:
 			_do_reload()
 			return
+
 		def confirm_reload(_):
 			page.pop_dialog()
 			_do_reload()
@@ -595,7 +656,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			],
 		))
 
-	# ── Title change ───────────────────────────────────────────────────────
 	def on_title_change(event):
 		document.title = event.control.value
 		set_dirty(True, update_now=True)
@@ -638,16 +698,15 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			set_status(f"Match on Page {sec.page_number}: {sec.content[line_idx][:70]}")
 			render_all()
 			return
+		if view_mode[0] not in {"study", "page"}:
+			view_mode[0] = "study"
 		if document.is_paginated and not show_all_sections[0] and sec.page_number:
 			current_page[0] = sec.page_number
 		render_all()
 		_schedule_scroll(f"line-{sec.line_ids[line_idx]}")
 
 	def toggle_search(_=None, force_open: bool = False):
-		if force_open:
-			search_open[0] = True
-		else:
-			search_open[0] = not search_open[0]
+		search_open[0] = True if force_open else (not search_open[0])
 		search_bar.visible = search_open[0]
 		if search_open[0]:
 			page.update()
@@ -684,10 +743,9 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		default_answer = (entry.quote or line_text).strip()
 		default_question = entry.note.strip()
 
-		mat = get_material(material_id) if material_id is not None else None
-		current_course_id = mat[1] if mat else None
+		current_course_id = _current_course_id()
 		course_names = {c[0]: c[1] for c in get_courses()}
-		quizzes = get_quizzes()
+		quizzes = list(get_quizzes())
 		quizzes.sort(key=lambda q: (0 if q[1] == current_course_id else 1, -q[0]))
 
 		target_mode = ft.RadioGroup(
@@ -701,10 +759,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			"Choose quiz",
 			value=str(quizzes[0][0]) if quizzes else None,
 			options=[
-				ft.dropdown.Option(
-					str(q[0]),
-					f"{q[2]} ({course_names.get(q[1], 'Recent')})",
-				)
+				ft.dropdown.Option(str(q[0]), f"{q[2]} ({course_names.get(q[1], 'Recent')})")
 				for q in quizzes
 			],
 			expand=True,
@@ -737,18 +792,11 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			max_lines=4,
 		)
 		q_answer = t.text_field("Correct answer", value=default_answer)
-		opt_fields = [
-			t.text_field(f"Option {i}", value=default_answer if i == 1 else "")
-			for i in range(1, 5)
-		]
+		opt_fields = [t.text_field(f"Option {i}", value=default_answer if i == 1 else "") for i in range(1, 5)]
 		opts_col = ft.Column(opt_fields, spacing=6, visible=False)
 		err_text = ft.Text("", color=t.DANGER, size=12, visible=False)
 
-		def on_type_change(_):
-			opts_col.visible = q_type.value == "multiple_choice"
-			page.update()
-
-		q_type.on_select = on_type_change
+		q_type.on_select = lambda _: (setattr(opts_col, "visible", q_type.value == "multiple_choice"), page.update())
 
 		def submit_quiz_question(_):
 			prompt = (q_prompt.value or "").strip()
@@ -865,11 +913,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			except Exception as error:
 				if token != render_token[0] or is_closed[0]:
 					return
-				page_image_holder.content = t.empty_state(
-					ft.Icons.ERROR_OUTLINE,
-					"Could not render page",
-					str(error),
-				)
+				page_image_holder.content = t.empty_state(ft.Icons.ERROR_OUTLINE, "Could not render page", str(error))
 				page.update()
 				return
 
@@ -936,12 +980,30 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			page.update()
 			return
 		view_mode[0] = mode
-		if mode == "page":
+		if mode != "study":
 			edit_mode[0] = False
 			section_edit_baselines.clear()
+			content_field_refs.clear()
 		pending_selection.clear()
+		if mode == "cards":
+			cards_ctrl._last_card_count = -1
 		persist_progress()
+		mode_hints = {
+			"page": "Viewing rendered PDF pages.",
+			"study": "Study mode: highlight text, add notes, or edit sections.",
+			"cloze": "Cloze active recall: click blanks to reveal and grade yourself.",
+			"cornell": "Cornell 3-zone notes: add cues on the left and summarize at the bottom.",
+			"cards": "Flashcards (FSRS): click card or press Space to flip, then rate 1–4.",
+		}
+		set_status(mode_hints.get(mode, ""))
 		render_all()
+
+	def pin_default_mode(_=None):
+		document.preferred_mode = view_mode[0]
+		set_dirty(True)
+		set_status(f"Set '{view_mode[0].title()}' as this reviewer's default mode (save to keep).")
+		render_sub_toolbar()
+		page.update()
 
 	def toggle_edit_mode(active: bool):
 		edit_mode[0] = active
@@ -956,10 +1018,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		render_all()
 
 	def change_zoom(delta: int | None):
-		if delta is None:
-			zoom_percent[0] = 100
-		else:
-			zoom_percent[0] = max(50, min(250, zoom_percent[0] + delta))
+		zoom_percent[0] = 100 if delta is None else max(50, min(250, zoom_percent[0] + delta))
 		zoom_label.value = f"{zoom_percent[0]}%"
 		_render_page_view_async()
 		zoom_label.update()
@@ -971,8 +1030,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 
 	def cycle_paper_theme(_=None):
 		order = ["paper", "sepia", "dark"]
-		idx = order.index(paper_theme_key[0])
-		paper_theme_key[0] = order[(idx + 1) % len(order)]
+		paper_theme_key[0] = order[(order.index(paper_theme_key[0]) + 1) % len(order)]
 		render_all()
 
 	def set_active_color(color_name: str):
@@ -989,8 +1047,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 	def remember_selection(event, section: DocumentSection, line_id: str, line: str):
 		selected_text = event.selected_text or ""
 		if not selected_text or event.selection is None:
-			# Intentionally keep pending_selection intact so clicking the toolbar button
-			# doesn't lose the selection if the desktop build collapses it on focus loss.
 			return
 		raw_start, raw_end = event.selection.start, event.selection.end
 		if raw_start > raw_end:
@@ -1028,14 +1084,13 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 				existing.color = active_color[0]
 				set_status(f"Recolored highlight to {active_color[0].title()}.")
 		else:
-			entry = HighlightEntry(
+			section.entries.append(HighlightEntry(
 				line_id=line_id,
 				start=start,
 				end=end,
 				color=active_color[0],
 				quote=quote,
-			)
-			section.entries.append(entry)
+			))
 			set_status(f"Added {active_color[0]} highlight.")
 		pending_selection.clear()
 		set_dirty(True)
@@ -1074,11 +1129,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 				set_status(f"Recolored line highlight to {active_color[0].title()}.")
 				render_all()
 		else:
-			section.entries.append(HighlightEntry(
-				line_id=line_id,
-				color=active_color[0],
-				quote=line_text,
-			))
+			section.entries.append(HighlightEntry(line_id=line_id, color=active_color[0], quote=line_text))
 			set_dirty(True)
 			refresh_badge()
 			document.sync_annotations()
@@ -1088,7 +1139,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 	def update_entry_note(entry: HighlightEntry, note_text: str):
 		entry.note = note_text
 		set_dirty(True, update_now=True)
-		set_status("Note updated. Press Ctrl+S or Save reviewer to persist.", update_now=True)
+		set_status("Note updated. Press Ctrl+S or Save to persist.", update_now=True)
 
 	def recolor_entry(entry: HighlightEntry, color_name: str):
 		entry.color = color_name
@@ -1204,7 +1255,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		else:
 			idx = document.sections.index(section) if section in document.sections else 0
 			current_page[0] = idx + 1
-		if line_id is not None and view_mode[0] == "page":
+		if line_id is not None and view_mode[0] in {"page", "cards"}:
 			view_mode[0] = "study"
 		persist_progress()
 		render_all()
@@ -1300,9 +1351,8 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 				pnum = sec.page_number or (idx + 1)
 				is_cur = (document.is_paginated or view_mode[0] == "page") and pnum == current_page[0]
 				cnt = len(sec.entries)
-				has_bm = pnum in document.bookmarks
 				meta: list[ft.Control] = []
-				if has_bm:
+				if pnum in document.bookmarks:
 					meta.append(ft.Icon(ft.Icons.BOOKMARK, size=14, color=t.WARN))
 				if cnt:
 					meta.append(t.pill(str(cnt), t.PRIMARY))
@@ -1336,7 +1386,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 			], spacing=4, wrap=True)
 			body_items.append(filter_row)
 
-			# Page notes
 			if highlight_filter[0] in {"all", "notes"} and document.page_notes:
 				body_items.append(ft.Text("Page notes", size=12, weight=ft.FontWeight.W_700, color=t.MUTED))
 				for p_key in sorted(document.page_notes.keys(), key=lambda x: int(x) if x.isdigit() else 0):
@@ -1385,7 +1434,12 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 					padding=ft.Padding.only(left=12, right=8, top=8, bottom=4),
 					border_radius=10,
 					bgcolor=t.RAISED,
-					border=ft.Border(left=ft.BorderSide(4, accent), top=ft.BorderSide(1, t.LINE), right=ft.BorderSide(1, t.LINE), bottom=ft.BorderSide(1, t.LINE)),
+					border=ft.Border(
+						left=ft.BorderSide(4, accent),
+						top=ft.BorderSide(1, t.LINE),
+						right=ft.BorderSide(1, t.LINE),
+						bottom=ft.BorderSide(1, t.LINE),
+					),
 				))
 
 			if shown == 0 and not (highlight_filter[0] in {"all", "notes"} and document.page_notes):
@@ -1433,49 +1487,57 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		page.update()
 
 	# ── Header & Sub-toolbar builders ──────────────────────────────────────
+	def _mode_chip(mode_id: str, label: str, icon_name) -> ft.Container:
+		active = view_mode[0] == mode_id
+		return ft.Container(
+			content=ft.Row([
+				ft.Icon(icon_name, size=14, color=t.TEXT if active else t.MUTED),
+				ft.Text(label, size=12, weight=ft.FontWeight.W_600, color=t.TEXT if active else t.MUTED),
+			], spacing=4),
+			padding=ft.Padding.symmetric(horizontal=9, vertical=6),
+			border_radius=8,
+			bgcolor=t.PRIMARY_SOFT if active else None,
+			ink=True,
+			on_click=lambda _, m=mode_id: set_view_mode(m),
+		)
+
 	def render_header():
-		mode_controls: list[ft.Control] = []
+		mode_chips: list[ft.Control] = []
 		if pdf_available:
-			is_page = view_mode[0] == "page"
-			mode_controls = [
-				ft.Container(
-					content=ft.Row([
-						ft.Icon(ft.Icons.PICTURE_AS_PDF, size=15, color=t.TEXT if is_page else t.MUTED),
-						ft.Text("Pages", size=12, weight=ft.FontWeight.W_600, color=t.TEXT if is_page else t.MUTED),
-					], spacing=4),
-					padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-					border_radius=8,
-					bgcolor=t.PRIMARY_SOFT if is_page else None,
-					ink=True,
-					on_click=lambda _: set_view_mode("page"),
-				),
-				ft.Container(
-					content=ft.Row([
-						ft.Icon(ft.Icons.AUTO_STORIES, size=15, color=t.TEXT if not is_page else t.MUTED),
-						ft.Text("Study", size=12, weight=ft.FontWeight.W_600, color=t.TEXT if not is_page else t.MUTED),
-					], spacing=4),
-					padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-					border_radius=8,
-					bgcolor=t.PRIMARY_SOFT if not is_page else None,
-					ink=True,
-					on_click=lambda _: set_view_mode("study"),
-				),
-			]
-		mode_bar.controls = mode_controls
+			mode_chips.append(_mode_chip("page", "Pages", ft.Icons.PICTURE_AS_PDF))
+		mode_chips.extend([
+			_mode_chip("study", "Study", ft.Icons.AUTO_STORIES),
+			_mode_chip("cloze", "Cloze", ft.Icons.PSYCHOLOGY_OUTLINED),
+			_mode_chip("cornell", "Cornell", ft.Icons.VIEW_COLUMN_OUTLINED),
+			_mode_chip("cards", "Cards", ft.Icons.STYLE_OUTLINED),
+		])
+		mode_bar.controls = mode_chips
 
 		controls: list[ft.Control] = []
 		if on_close:
 			controls.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", request_close, color=t.TEXT))
 		if not narrow[0]:
-			controls.append(ft.Container(content=title_field, width=230))
+			controls.append(ft.Container(content=title_field, width=210))
 		else:
 			controls.append(ft.Text(document.title, size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True))
 		controls.append(unsaved_pill)
-		if mode_controls:
-			controls.append(ft.Container(content=mode_bar, padding=2, border_radius=10, bgcolor=t.RAISED, border=ft.Border.all(1, t.LINE)))
 		if not narrow[0]:
+			controls.append(ft.Container(content=mode_bar, padding=2, border_radius=10, bgcolor=t.RAISED, border=ft.Border.all(1, t.LINE)))
 			controls.append(ft.Container(expand=True))
 		controls.extend([
+			pomodoro.pill,
+			t.icon_button(
+				ft.Icons.PICTURE_AS_PDF_OUTLINED,
+				"Export printable study PDF",
+				lambda _: open_pdf_export_dialog(
+					page,
+					document,
+					exports_dir,
+					course_id=_current_course_id(),
+					on_status=lambda msg: set_status(msg, update_now=True),
+				),
+				color=t.TEXT,
+			),
 			t.icon_button(ft.Icons.SEARCH, "Find (Ctrl+F)", toggle_search, color=t.PRIMARY if search_open[0] else t.TEXT),
 			t.icon_button(ft.Icons.TOC, "Outline & Pages", lambda _: toggle_drawer("outline"), color=t.PRIMARY if drawer_open[0] and drawer_tab[0] == "outline" else t.TEXT),
 			ft.Row([
@@ -1488,7 +1550,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		header_row.controls = controls
 		header_row.wrap = narrow[0]
 
-		# Search bar contents
 		search_bar.content = ft.Row([
 			ft.Icon(ft.Icons.SEARCH, size=18, color=t.MUTED),
 			search_field,
@@ -1503,23 +1564,53 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		search_bar.border = ft.Border.all(1, t.LINE)
 		search_bar.visible = search_open[0]
 
+	def _pagination_controls() -> list[ft.Control]:
+		is_bm = current_page[0] in document.bookmarks
+		items: list[ft.Control] = [
+			ft.Container(width=6),
+			t.icon_button(ft.Icons.CHEVRON_LEFT, "Previous page", lambda _: go_to_page(current_page[0] - 1), disabled=current_page[0] <= 1),
+			ft.Text(f"p.{current_page[0]}/{len(document.sections)}", size=12, color=t.MUTED),
+			t.icon_button(ft.Icons.CHEVRON_RIGHT, "Next page", lambda _: go_to_page(current_page[0] + 1), disabled=current_page[0] >= len(document.sections)),
+			t.icon_button(
+				ft.Icons.BOOKMARK if is_bm else ft.Icons.BOOKMARK_BORDER,
+				"Bookmark page",
+				toggle_bookmark,
+				color=t.WARN if is_bm else t.MUTED,
+			),
+		]
+		if len(document.sections) <= 30:
+			items.append(t.ghost_button(
+				"This page" if show_all_sections[0] else "All pages",
+				on_click=lambda _: (show_all_sections.__setitem__(0, not show_all_sections[0]), render_all()),
+			))
+		return items
+
 	def render_sub_toolbar():
 		items: list[ft.Control] = []
+		if narrow[0]:
+			items.append(ft.Row(mode_bar.controls, spacing=4, wrap=True))
+		is_default = document.preferred_mode == view_mode[0]
+		pin_btn = t.icon_button(
+			ft.Icons.PUSH_PIN if is_default else ft.Icons.PUSH_PIN_OUTLINED,
+			"Default opening mode" if is_default else f"Set {view_mode[0].title()} as default mode",
+			pin_default_mode,
+			color=t.PRIMARY if is_default else t.MUTED,
+		)
+
 		if view_mode[0] == "page" and pdf_available:
 			page_input.value = str(current_page[0])
 			page_total_label.value = f"/ {_max_pages()}"
 			is_bm = current_page[0] in document.bookmarks
-			items = [
+			items.extend([
 				t.icon_button(ft.Icons.CHEVRON_LEFT, "Previous page", lambda _: go_to_page(current_page[0] - 1), disabled=current_page[0] <= 1),
 				page_input,
 				page_total_label,
 				t.icon_button(ft.Icons.CHEVRON_RIGHT, "Next page", lambda _: go_to_page(current_page[0] + 1), disabled=current_page[0] >= _max_pages()),
-				ft.Container(width=12),
+				ft.Container(width=8),
 				t.icon_button(ft.Icons.ZOOM_OUT, "Zoom out", lambda _: change_zoom(-25)),
 				zoom_label,
 				t.icon_button(ft.Icons.ZOOM_IN, "Zoom in", lambda _: change_zoom(25)),
 				t.ghost_button("Fit", on_click=lambda _: change_zoom(None)),
-				ft.Container(width=8),
 				t.icon_button(
 					ft.Icons.BOOKMARK if is_bm else ft.Icons.BOOKMARK_BORDER,
 					"Remove bookmark" if is_bm else "Bookmark page",
@@ -1527,13 +1618,30 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 					color=t.WARN if is_bm else t.MUTED,
 				),
 				t.secondary_button("Annotate text", ft.Icons.EDIT_NOTE, lambda _: set_view_mode("study")),
-			]
+				pin_btn,
+			])
+		elif view_mode[0] in {"cloze", "cornell", "cards"}:
+			if view_mode[0] != "cards":
+				items.extend([
+					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
+					font_label,
+					t.icon_button(ft.Icons.TEXT_INCREASE, "Larger text", lambda _: change_font(2)),
+				])
+			items.append(t.ghost_button(
+				t.PAPER_THEMES[paper_theme_key[0]]["label"],
+				ft.Icons.PALETTE_OUTLINED,
+				cycle_paper_theme,
+			))
+			if view_mode[0] in {"cloze", "cornell"} and document.is_paginated:
+				items.extend(_pagination_controls())
+			items.append(pin_btn)
 		else:
 			if edit_mode[0]:
-				items = [
+				items.extend([
 					t.secondary_button("Add section", ft.Icons.ADD, add_section),
 					ft.Switch(label="Edit mode", value=True, on_change=lambda e: toggle_edit_mode(bool(e.control.value))),
-				]
+					pin_btn,
+				])
 			else:
 				swatches = [
 					_color_swatch(c, active_color[0] == c, lambda _, col=c: set_active_color(col))
@@ -1548,7 +1656,7 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 						highlight_selection,
 						disabled=not bool(pending_selection),
 					),
-					ft.Container(width=8),
+					ft.Container(width=6),
 					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
 					font_label,
 					t.icon_button(ft.Icons.TEXT_INCREASE, "Larger text", lambda _: change_font(2)),
@@ -1559,25 +1667,9 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 					),
 				])
 				if document.is_paginated:
-					is_bm = current_page[0] in document.bookmarks
-					items.extend([
-						ft.Container(width=8),
-						t.icon_button(ft.Icons.CHEVRON_LEFT, "Previous page", lambda _: go_to_page(current_page[0] - 1), disabled=current_page[0] <= 1),
-						ft.Text(f"p.{current_page[0]}/{len(document.sections)}", size=12, color=t.MUTED),
-						t.icon_button(ft.Icons.CHEVRON_RIGHT, "Next page", lambda _: go_to_page(current_page[0] + 1), disabled=current_page[0] >= len(document.sections)),
-						t.icon_button(
-							ft.Icons.BOOKMARK if is_bm else ft.Icons.BOOKMARK_BORDER,
-							"Bookmark page",
-							toggle_bookmark,
-							color=t.WARN if is_bm else t.MUTED,
-						),
-					])
-					if len(document.sections) <= 30:
-						items.append(t.ghost_button(
-							"This page" if show_all_sections[0] else "All pages",
-							on_click=lambda _: (show_all_sections.__setitem__(0, not show_all_sections[0]), render_all()),
-						))
+					items.extend(_pagination_controls())
 				items.append(ft.Switch(label="Edit", value=False, on_change=lambda e: toggle_edit_mode(bool(e.control.value))))
+				items.append(pin_btn)
 
 		sub_toolbar.content = ft.Row(items, spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
@@ -1620,7 +1712,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		paper_cfg = t.PAPER_THEMES[paper_theme_key[0]]
 		is_dark_paper = paper_cfg["dark"]
 
-		# Pre-index search matches by (section.id, line_idx)
 		match_map: dict[tuple[str, int], list[tuple[int, int]]] = {}
 		active_match_key: tuple[str, int] | None = None
 		active_match_range: tuple[int, int] | None = None
@@ -1707,7 +1798,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 					)
 					block_controls: list[ft.Control] = [text_container]
 
-					# Full-line highlight card (inline note + color picker + quiz bridge + delete)
 					if full_entry is not None:
 						accent = t.HIGHLIGHT_PALETTE.get(full_entry.color, t.HIGHLIGHT_PALETTE["yellow"])[2]
 						swatches = [
@@ -1741,7 +1831,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 							border=ft.Border(left=ft.BorderSide(3, accent)),
 						))
 
-					# Partial highlight chips (with expandable note box, recolor, quiz bridge, delete)
 					for p_entry in partial_entries:
 						accent = t.HIGHLIGHT_PALETTE.get(p_entry.color, t.HIGHLIGHT_PALETTE["yellow"])[2]
 						is_exp = p_entry.id in expanded_partial_ids
@@ -1831,9 +1920,46 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 
 	def render_content_only():
 		refresh_badge()
+		paper_cfg = t.PAPER_THEMES[paper_theme_key[0]]
 		if view_mode[0] == "page" and pdf_available:
 			workspace_panel.content = page_view_container
 			_render_page_view()
+		elif view_mode[0] == "cloze":
+			workspace_panel.content = content_area
+			active_secs = [sec for _, sec in _active_study_sections()]
+			content_area.controls = cloze_ctrl.build(
+				active_secs,
+				paper_cfg,
+				font_size[0],
+				narrow[0],
+				on_refresh=render_content_only,
+				on_switch_study=lambda: set_view_mode("study"),
+				on_status=lambda msg: set_status(msg, update_now=True),
+			)
+		elif view_mode[0] == "cornell":
+			workspace_panel.content = content_area
+			active_secs = [sec for _, sec in _active_study_sections()]
+			content_area.controls = cornell_ctrl.build(
+				document,
+				active_secs,
+				paper_cfg,
+				font_size[0],
+				narrow[0],
+				on_dirty=lambda: set_dirty(True, update_now=True),
+				on_refresh=render_content_only,
+				on_switch_study=lambda: toggle_edit_mode(True),
+				on_status=lambda msg: set_status(msg, update_now=True),
+			)
+		elif view_mode[0] == "cards":
+			workspace_panel.content = content_area
+			content_area.controls = cards_ctrl.build(
+				document,
+				paper_cfg,
+				narrow[0],
+				on_dirty=lambda: set_dirty(True, update_now=True),
+				on_refresh=render_content_only,
+				on_status=lambda msg: set_status(msg, update_now=True),
+			)
 		else:
 			workspace_panel.content = content_area
 			_render_study_content()
@@ -1847,14 +1973,33 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		render_content_only()
 
 	# ── Keyboard shortcuts & responsive resize ─────────────────────────────
+	def _is_dialog_open() -> bool:
+		dlg = getattr(page, "dialog", None)
+		if dlg is not None and getattr(dlg, "open", False):
+			return True
+		overlay = getattr(page, "overlay", None) or []
+		return any(
+			isinstance(ctrl, (ft.AlertDialog, ft.BottomSheet)) and getattr(ctrl, "open", False)
+			for ctrl in overlay
+		)
+
 	def on_keyboard(event: ft.KeyboardEvent):
 		if is_closed[0]:
 			return
 		key = str(event.key or "").lower()
 		if (event.ctrl or event.meta) and key == "s":
 			perform_save()
-		elif (event.ctrl or event.meta) and key == "f":
+			return
+		if (event.ctrl or event.meta) and key == "f":
 			toggle_search(force_open=True)
+			return
+		if view_mode[0] == "cards" and not search_open[0] and not _is_dialog_open():
+			cards_ctrl.handle_key(
+				event,
+				document,
+				on_refresh=render_content_only,
+				on_status=lambda msg: set_status(msg, update_now=True),
+			)
 
 	def on_resize(_=None):
 		if is_closed[0]:
@@ -1864,7 +2009,6 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		narrow[0] = w < 760
 		if narrow[0] != was_narrow or abs(w - last_resize_width[0]) > 48:
 			last_resize_width[0] = w
-			font_size[0] = max(12, min(24, font_size[0]))
 			workspace_panel.padding = 4 if narrow[0] else 12
 			render_all()
 
@@ -1879,15 +2023,14 @@ def build_view(page: ft.Page, file_path: str = "", on_close=None, material_id: i
 		border=ft.Border.all(1, t.LINE),
 	)
 
-	body_row = ft.Row([workspace_panel, drawer_container], expand=True, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+	body_row = ft.Row(
+		[workspace_panel, drawer_container],
+		expand=True,
+		spacing=12,
+		vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+	)
 	main_layout = ft.Column(
-		[
-			header_row,
-			search_bar,
-			sub_toolbar,
-			body_row,
-			status_bar,
-		],
+		[header_row, search_bar, sub_toolbar, body_row, status_bar],
 		expand=True,
 		spacing=10,
 		horizontal_alignment=ft.CrossAxisAlignment.STRETCH,

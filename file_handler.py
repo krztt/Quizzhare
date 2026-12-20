@@ -8,8 +8,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-REVX_VERSION = 2
+REVX_VERSION = 3
 HIGHLIGHT_COLORS = ("yellow", "green", "pink", "blue")
+SUPPORTED_REVIEW_MODES = ("page", "study", "cloze", "cornell", "cards")
+POMODORO_PRESETS = {
+	"25/5": (25, 5),
+	"15/3": (15, 3),
+	"50/10": (50, 10),
+}
 _PDF_RENDER_LOCK = threading.Lock()
 
 
@@ -150,6 +156,17 @@ class HighlightEntry:
 
 
 @dataclass
+class Flashcard:
+	id: str = field(default_factory=lambda: new_id("card"))
+	front: str = ""
+	back: str = ""
+	section_id: str = ""
+	line_id: str = ""
+	source_entry_id: str = ""
+	tags: list[str] = field(default_factory=list)
+
+
+@dataclass
 class DocumentSection:
 	heading: str
 	content: list[str]
@@ -160,6 +177,10 @@ class DocumentSection:
 	page_number: int | None = None
 	line_ids: list[str] = field(default_factory=list)
 	entries: list[HighlightEntry] = field(default_factory=list)
+	cue_questions: list[str] = field(default_factory=list)
+	summary: str = ""
+	feynman_explanation: str = ""
+	gap_flags: list[str] = field(default_factory=list)
 
 	def __post_init__(self):
 		if not self.id:
@@ -220,6 +241,9 @@ class ParsedDocument:
 	bookmarks: list[int] = field(default_factory=list)
 	page_notes: dict[str, str] = field(default_factory=dict)
 	version: int = REVX_VERSION
+	preferred_mode: str = "study"
+	cards: list[Flashcard] = field(default_factory=list)
+	pomodoro_preset: str = "25/5"
 
 	def sync_annotations(self):
 		self.annotations = {}
@@ -244,6 +268,44 @@ class ParsedDocument:
 	@property
 	def is_paginated(self) -> bool:
 		return bool(self.sections) and all(section.page_number is not None for section in self.sections)
+
+	def get_study_cards(self, include_highlights: bool = True) -> list[Flashcard]:
+		"""Return manual cards plus deterministic virtual cards derived from highlights."""
+		result = list(self.cards)
+		if not include_highlights:
+			return result
+		linked_entry_ids = {card.source_entry_id for card in self.cards if card.source_entry_id}
+		for section in self.sections:
+			id_to_text = dict(zip(section.line_ids, section.content))
+			for entry in section.entries:
+				if entry.id in linked_entry_ids:
+					continue
+				line_text = id_to_text.get(entry.line_id, "")
+				quote = (entry.quote or line_text).strip()
+				if not quote:
+					continue
+				if entry.note.strip():
+					front = entry.note.strip()
+					back = quote
+				elif not entry.is_full_line and line_text and entry.start is not None and entry.end is not None:
+					front = (
+						f"Fill in the blank ({section.heading}):\n"
+						f"{line_text[:entry.start]}_____{line_text[entry.end:]}"
+					)
+					back = quote
+				else:
+					front = f"Recall the key point from {section.heading}:"
+					back = quote
+				result.append(Flashcard(
+					id=f"hlcard-{entry.id}",
+					front=front,
+					back=back,
+					section_id=section.id,
+					line_id=entry.line_id,
+					source_entry_id=entry.id,
+					tags=[entry.color, section.heading],
+				))
+		return result
 
 
 # ── PDF rendering & outline via pypdfium2 ───────────────────────────────────
@@ -439,7 +501,7 @@ def append_question_to_quiz(file_path: str, question_data: dict) -> dict:
 	return quiz
 
 
-# ── Document parsing & .revx v2 serialization ───────────────────────────────
+# ── Document parsing & .revx v3 serialization ───────────────────────────────
 def parse_document(file_path: str) -> ParsedDocument:
 	"""Parse a supported reviewer file into display-ready sections."""
 	path = Path(file_path)
@@ -452,7 +514,7 @@ def parse_document(file_path: str) -> ParsedDocument:
 	raise ValueError(f"Unsupported file type: {suffix or 'unknown'}")
 
 
-def _parse_revx_v2(path: Path, data: dict) -> ParsedDocument:
+def _parse_revx_v2_or_v3(path: Path, data: dict) -> ParsedDocument:
 	sections: list[DocumentSection] = []
 	for index, section_data in enumerate(data.get("sections", []), start=1):
 		if not isinstance(section_data, dict):
@@ -528,6 +590,16 @@ def _parse_revx_v2(path: Path, data: dict) -> ParsedDocument:
 					quote=quote,
 				))
 		section.entries = entries
+
+		raw_cues = section_data.get("cue_questions")
+		if isinstance(raw_cues, list):
+			section.cue_questions = [str(item) for item in raw_cues if str(item).strip()]
+		section.summary = str(section_data.get("summary") or "")
+		section.feynman_explanation = str(section_data.get("feynman_explanation") or "")
+		raw_gaps = section_data.get("gap_flags")
+		if isinstance(raw_gaps, list):
+			section.gap_flags = [str(item) for item in raw_gaps if str(item).strip()]
+
 		sections.append(section)
 
 	if not sections:
@@ -544,6 +616,34 @@ def _parse_revx_v2(path: Path, data: dict) -> ParsedDocument:
 		for k, v in (raw_page_notes.items() if isinstance(raw_page_notes, dict) else [])
 		if str(k).isdigit() and str(v).strip()
 	}
+
+	preferred_mode = str(data.get("preferred_mode") or "study").lower()
+	if preferred_mode not in SUPPORTED_REVIEW_MODES:
+		preferred_mode = "study"
+	pomodoro_preset = str(data.get("pomodoro_preset") or "25/5")
+
+	cards: list[Flashcard] = []
+	raw_cards = data.get("cards")
+	if isinstance(raw_cards, list):
+		for raw_card in raw_cards:
+			if not isinstance(raw_card, dict):
+				continue
+			front = str(raw_card.get("front") or "").strip()
+			back = str(raw_card.get("back") or "").strip()
+			if not front or not back:
+				continue
+			raw_tags = raw_card.get("tags")
+			tags = [str(tag) for tag in raw_tags if str(tag).strip()] if isinstance(raw_tags, list) else []
+			cards.append(Flashcard(
+				id=str(raw_card.get("id") or new_id("card")),
+				front=front,
+				back=back,
+				section_id=str(raw_card.get("section_id") or ""),
+				line_id=str(raw_card.get("line_id") or ""),
+				source_entry_id=str(raw_card.get("source_entry_id") or ""),
+				tags=tags,
+			))
+
 	title = str(data.get("title") or path.stem)
 	source_pdf = str(data.get("source_pdf") or "")
 	parsed = ParsedDocument(
@@ -555,6 +655,9 @@ def _parse_revx_v2(path: Path, data: dict) -> ParsedDocument:
 		bookmarks=bookmarks,
 		page_notes=page_notes,
 		version=REVX_VERSION,
+		preferred_mode=preferred_mode,
+		cards=cards,
+		pomodoro_preset=pomodoro_preset,
 	)
 	parsed.sync_annotations()
 	return parsed
@@ -566,10 +669,10 @@ def _parse_json_document(path: Path) -> ParsedDocument:
 	except json.JSONDecodeError as error:
 		raise ValueError(f"Invalid JSON in {path.name}: {error.msg}") from error
 
-	if isinstance(data, dict) and data.get("version") == 2 and isinstance(data.get("sections"), list):
-		return _parse_revx_v2(path, data)
+	if isinstance(data, dict) and data.get("version") in (2, 3) and isinstance(data.get("sections"), list):
+		return _parse_revx_v2_or_v3(path, data)
 
-	# Legacy v1 .revx / generic JSON -> migrate cleanly into v2 HighlightEntry list
+	# Legacy v1 .revx / generic JSON -> migrate cleanly into v3
 	sections = _organize_value(data)
 	if isinstance(data, dict) and isinstance(data.get("sections"), list):
 		sections = []
@@ -722,7 +825,7 @@ def _organize_value(value: Any, heading: str = "Content") -> list[DocumentSectio
 
 
 def build_reviewer_payload(document: ParsedDocument) -> dict:
-	"""Serialize a document into the versioned .revx v2 JSON payload."""
+	"""Serialize a document into the versioned .revx v3 JSON payload."""
 	sections = []
 	for section in document.sections:
 		section.ensure_line_ids()
@@ -748,17 +851,36 @@ def build_reviewer_payload(document: ParsedDocument) -> dict:
 				for entry in section.entries
 				if entry.line_id in valid_ids
 			],
+			"cue_questions": [str(item).strip() for item in section.cue_questions if str(item).strip()],
+			"summary": section.summary,
+			"feynman_explanation": section.feynman_explanation,
+			"gap_flags": [str(item).strip() for item in section.gap_flags if str(item).strip()],
 		})
 	return {
 		"version": REVX_VERSION,
 		"title": document.title,
 		"source_pdf": document.source_pdf,
+		"preferred_mode": document.preferred_mode if document.preferred_mode in SUPPORTED_REVIEW_MODES else "study",
+		"pomodoro_preset": document.pomodoro_preset or "25/5",
 		"bookmarks": sorted({int(p) for p in document.bookmarks if type(p) is int and p > 0}),
 		"page_notes": {
 			str(k): str(v).strip()
 			for k, v in document.page_notes.items()
 			if str(k).isdigit() and str(v).strip()
 		},
+		"cards": [
+			{
+				"id": card.id,
+				"front": card.front,
+				"back": card.back,
+				"section_id": card.section_id,
+				"line_id": card.line_id,
+				"source_entry_id": card.source_entry_id,
+				"tags": [str(tag) for tag in card.tags if str(tag).strip()],
+			}
+			for card in document.cards
+			if card.front.strip() and card.back.strip()
+		],
 		"sections": sections,
 	}
 

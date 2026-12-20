@@ -1,0 +1,55 @@
+{
+  "version": 3,
+  "title": "test",
+  "source_pdf": "",
+  "preferred_mode": "cornell",
+  "pomodoro_preset": "25/5",
+  "bookmarks": [],
+  "page_notes": {},
+  "cards": [],
+  "sections": [
+    {
+      "id": "sec-9f25dcad5e",
+      "heading": "Topic 1 \u2014 Core Concept",
+      "page_number": null,
+      "lines": [
+        {
+          "id": "ln-fc37cdb0a5",
+          "text": "Replace this line with your main lecture or textbook notes."
+        },
+        {
+          "id": "ln-50367d7a6b",
+          "text": "Keep one clear idea per line so you can highlight or auto-generate cues."
+        }
+      ],
+      "annotations": [],
+      "cue_questions": [
+        "What is the main idea of this topic?",
+        "How would you explain this in one sentence?"
+      ],
+      "summary": "",
+      "feynman_explanation": "",
+      "gap_flags": []
+    },
+    {
+      "id": "sec-e95207bff1",
+      "heading": "Topic 2 \u2014 Key Relationships",
+      "page_number": null,
+      "lines": [
+        {
+          "id": "ln-6caf31ec8a",
+          "text": "List examples, formulas, or cause-and-effect links here."
+        },
+        {
+          "id": "ln-0c140cb495",
+          "text": "Toggle 'Cover notes' to quiz yourself from the left cue column."
+        }
+      ],
+      "annotations": [],
+      "cue_questions": [],
+      "summary": "",
+      "feynman_explanation": "",
+      "gap_flags": []
+    }
+  ]
+}

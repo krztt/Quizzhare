@@ -1,210 +1,426 @@
-import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+import sqlite3
+from typing import Any
 
 DB_PATH = Path(__file__).parent / "local_reviewer.db"
+_UNSET: Any = object()
+
+
+def _utc_now_iso() -> str:
+	return datetime.now(timezone.utc).isoformat()
 
 
 @contextmanager
-def _connection():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA foreign_keys = ON")
-    try:
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
+def _get_connection():
+	conn = sqlite3.connect(DB_PATH)
+	conn.row_factory = sqlite3.Row
+	conn.execute("PRAGMA foreign_keys = ON")
+	try:
+		yield conn
+		conn.commit()
+	except Exception:
+		conn.rollback()
+		raise
+	finally:
+		conn.close()
 
 
-def initialize_database():
-    """Creates the necessary tables and applies safe column migrations."""
-    with _connection() as conn:
-        cursor = conn.cursor()
-
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS courses (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                course_name TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS materials (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                course_id INTEGER,
-                title TEXT NOT NULL,
-                material_type TEXT NOT NULL,
-                file_path TEXT,
-                last_opened_at TIMESTAMP,
-                last_page INTEGER DEFAULT 1,
-                last_mode TEXT DEFAULT 'study',
-                last_section_id TEXT,
-                FOREIGN KEY(course_id) REFERENCES courses(id) ON DELETE CASCADE
-            )
-        ''')
-
-        columns = {
-            row[1] for row in cursor.execute("PRAGMA table_info(materials)").fetchall()
-        }
-        migrations = [
-            ("last_opened_at", "ALTER TABLE materials ADD COLUMN last_opened_at TIMESTAMP"),
-            ("last_page", "ALTER TABLE materials ADD COLUMN last_page INTEGER DEFAULT 1"),
-            ("last_mode", "ALTER TABLE materials ADD COLUMN last_mode TEXT DEFAULT 'study'"),
-            ("last_section_id", "ALTER TABLE materials ADD COLUMN last_section_id TEXT"),
-        ]
-        for col_name, statement in migrations:
-            if col_name not in columns:
-                cursor.execute(statement)
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+	existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+	if column not in existing:
+		conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
-def create_course(course_name):
-    with _connection() as conn:
-        cursor = conn.execute(
-            "INSERT INTO courses (course_name) VALUES (?)",
-            (course_name.strip(),),
-        )
-        return cursor.lastrowid
+def init_db() -> None:
+	"""Create tables and migrate missing columns on existing local_reviewer.db files."""
+	with _get_connection() as conn:
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS courses (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				course_name TEXT NOT NULL,
+				created_at TEXT DEFAULT CURRENT_TIMESTAMP
+			)
+		""")
+
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS materials (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				course_id INTEGER,
+				title TEXT NOT NULL,
+				material_type TEXT NOT NULL,
+				file_path TEXT NOT NULL,
+				last_opened_at TEXT,
+				last_page INTEGER DEFAULT 1,
+				last_mode TEXT DEFAULT '',
+				last_section_id TEXT,
+				FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE
+			)
+		""")
+
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS card_srs_state (
+				material_id INTEGER NOT NULL,
+				card_id TEXT NOT NULL,
+				state_json TEXT NOT NULL,
+				due_at TEXT,
+				mastery TEXT DEFAULT 'new',
+				reps INTEGER DEFAULT 0,
+				lapses INTEGER DEFAULT 0,
+				last_reviewed_at TEXT,
+				PRIMARY KEY (material_id, card_id),
+				FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+			)
+		""")
+
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS study_sessions (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				material_id INTEGER,
+				mode TEXT DEFAULT '',
+				preset_name TEXT DEFAULT '',
+				focus_minutes INTEGER DEFAULT 0,
+				break_minutes INTEGER DEFAULT 0,
+				completed_at TEXT NOT NULL,
+				FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE SET NULL
+			)
+		""")
+
+		# Safe migrations for pre-existing tables (avoid non-constant defaults in ALTER TABLE)
+		_ensure_column(conn, "courses", "created_at", "TEXT")
+		_ensure_column(conn, "materials", "last_opened_at", "TEXT")
+		_ensure_column(conn, "materials", "last_page", "INTEGER DEFAULT 1")
+		_ensure_column(conn, "materials", "last_mode", "TEXT DEFAULT ''")
+		_ensure_column(conn, "materials", "last_section_id", "TEXT")
+
+		conn.execute("CREATE INDEX IF NOT EXISTS idx_materials_course_id ON materials(course_id)")
+		conn.execute("CREATE INDEX IF NOT EXISTS idx_materials_type ON materials(material_type)")
+		conn.execute("CREATE INDEX IF NOT EXISTS idx_card_srs_due ON card_srs_state(material_id, due_at)")
+		conn.execute("CREATE INDEX IF NOT EXISTS idx_study_sessions_completed ON study_sessions(completed_at)")
 
 
-def get_courses():
-    with _connection() as conn:
-        return conn.execute(
-            "SELECT id, course_name, created_at FROM courses ORDER BY course_name"
-        ).fetchall()
+# ── Courses ────────────────────────────────────────────────────────────────
+def add_course(course_name: str) -> int:
+	clean_name = (course_name or "").strip()
+	if not clean_name:
+		raise ValueError("Course name cannot be empty.")
+	with _get_connection() as conn:
+		cursor = conn.execute(
+			"INSERT INTO courses (course_name) VALUES (?)",
+			(clean_name,),
+		)
+		return int(cursor.lastrowid)
 
 
-def rename_course(course_id, course_name):
-    with _connection() as conn:
-        cursor = conn.execute(
-            "UPDATE courses SET course_name = ? WHERE id = ?",
-            (course_name.strip(), course_id),
-        )
-        return cursor.rowcount > 0
+def get_courses() -> list[tuple]:
+	with _get_connection() as conn:
+		rows = conn.execute(
+			"SELECT id, course_name, created_at FROM courses ORDER BY course_name COLLATE NOCASE ASC"
+		).fetchall()
+	return [tuple(row) for row in rows]
 
 
-def delete_course(course_id):
-    with _connection() as conn:
-        conn.execute("DELETE FROM materials WHERE course_id = ?", (course_id,))
-        cursor = conn.execute("DELETE FROM courses WHERE id = ?", (course_id,))
-        return cursor.rowcount > 0
+def rename_course(course_id: int, new_name: str) -> None:
+	clean_name = (new_name or "").strip()
+	if not clean_name:
+		raise ValueError("Course name cannot be empty.")
+	with _get_connection() as conn:
+		conn.execute(
+			"UPDATE courses SET course_name = ? WHERE id = ?",
+			(clean_name, int(course_id)),
+		)
 
 
-def add_material(course_id, title, material_type, file_path):
-    with _connection() as conn:
-        cursor = conn.execute(
-            "INSERT INTO materials (course_id, title, material_type, file_path) "
-            "VALUES (?, ?, ?, ?)",
-            (course_id, title, material_type, file_path),
-        )
-        return cursor.lastrowid
+def delete_course(course_id: int) -> None:
+	with _get_connection() as conn:
+		conn.execute("DELETE FROM courses WHERE id = ?", (int(course_id),))
 
 
-def get_material(material_id):
-    with _connection() as conn:
-        return conn.execute(
-            "SELECT id, course_id, title, material_type, file_path, "
-            "last_opened_at, last_page, last_mode, last_section_id "
-            "FROM materials WHERE id = ?",
-            (material_id,),
-        ).fetchone()
+# ── Materials ──────────────────────────────────────────────────────────────
+_MATERIAL_COLS = (
+	"id, course_id, title, material_type, file_path, "
+	"last_opened_at, last_page, last_mode, last_section_id"
+)
 
 
-def get_material_progress(material_id):
-    row = get_material(material_id)
-    if not row:
-        return {"last_page": 1, "last_mode": "", "last_section_id": None}
-    return {
-        "last_page": int(row[6] or 1),
-        "last_mode": row[7] or "",
-        "last_section_id": row[8],
-    }
+def add_material(
+	course_id: int | None,
+	title: str,
+	material_type: str,
+	file_path: str,
+) -> int:
+	clean_title = (title or "").strip() or "Untitled"
+	clean_type = (material_type or "").strip().lower() or "reviewer"
+	clean_path = str(file_path or "").strip()
+	with _get_connection() as conn:
+		cursor = conn.execute(
+			"""
+			INSERT INTO materials (course_id, title, material_type, file_path)
+			VALUES (?, ?, ?, ?)
+			""",
+			(course_id, clean_title, clean_type, clean_path),
+		)
+		return int(cursor.lastrowid)
 
 
-def update_material_progress(material_id, last_page=None, last_mode=None, last_section_id=None):
-    updates = []
-    params = []
-    if last_page is not None:
-        updates.append("last_page = ?")
-        params.append(max(1, int(last_page)))
-    if last_mode is not None:
-        updates.append("last_mode = ?")
-        params.append(str(last_mode))
-    if last_section_id is not None:
-        updates.append("last_section_id = ?")
-        params.append(last_section_id or None)
-    if not updates:
-        return False
-    params.append(material_id)
-    with _connection() as conn:
-        cursor = conn.execute(
-            f"UPDATE materials SET {', '.join(updates)} WHERE id = ?",
-            tuple(params),
-        )
-        return cursor.rowcount > 0
+def get_materials(course_id: int | None = None, order_by_recent: bool = False) -> list[tuple]:
+	order_sql = "COALESCE(last_opened_at, '') DESC, id DESC" if order_by_recent else "id DESC"
+	with _get_connection() as conn:
+		if course_id is None:
+			rows = conn.execute(f"SELECT {_MATERIAL_COLS} FROM materials ORDER BY {order_sql}").fetchall()
+		else:
+			rows = conn.execute(
+				f"SELECT {_MATERIAL_COLS} FROM materials WHERE course_id = ? ORDER BY {order_sql}",
+				(int(course_id),),
+			).fetchall()
+	return [tuple(row) for row in rows]
 
 
-def update_material(material_id, title):
-    with _connection() as conn:
-        cursor = conn.execute(
-            "UPDATE materials SET title = ? WHERE id = ?",
-            (title.strip(), material_id),
-        )
-        return cursor.rowcount > 0
+def get_material(material_id: int) -> tuple | None:
+	with _get_connection() as conn:
+		row = conn.execute(
+			f"SELECT {_MATERIAL_COLS} FROM materials WHERE id = ?",
+			(int(material_id),),
+		).fetchone()
+	return tuple(row) if row else None
 
 
-def delete_material(material_id):
-    with _connection() as conn:
-        cursor = conn.execute("DELETE FROM materials WHERE id = ?", (material_id,))
-        return cursor.rowcount > 0
+def get_quizzes(course_id: int | None = None) -> list[tuple]:
+	with _get_connection() as conn:
+		if course_id is None:
+			rows = conn.execute(
+				f"SELECT {_MATERIAL_COLS} FROM materials WHERE LOWER(material_type) = 'quiz' ORDER BY id DESC"
+			).fetchall()
+		else:
+			rows = conn.execute(
+				f"""
+				SELECT {_MATERIAL_COLS} FROM materials
+				WHERE LOWER(material_type) = 'quiz' AND course_id = ?
+				ORDER BY id DESC
+				""",
+				(int(course_id),),
+			).fetchall()
+	return [tuple(row) for row in rows]
 
 
-def touch_material_opened(material_id):
-    with _connection() as conn:
-        cursor = conn.execute(
-            "UPDATE materials SET last_opened_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (material_id,),
-        )
-        return cursor.rowcount > 0
+def update_material(
+	material_id: int,
+	title: str | None = None,
+	course_id: Any = _UNSET,
+	material_type: str | None = None,
+	file_path: str | None = None,
+) -> None:
+	updates: list[str] = []
+	params: list[Any] = []
+	if title is not None:
+		clean_title = title.strip()
+		if not clean_title:
+			raise ValueError("Material title cannot be empty.")
+		updates.append("title = ?")
+		params.append(clean_title)
+	if course_id is not _UNSET:
+		updates.append("course_id = ?")
+		params.append(int(course_id) if course_id is not None else None)
+	if material_type is not None:
+		updates.append("material_type = ?")
+		params.append(material_type.strip().lower())
+	if file_path is not None:
+		updates.append("file_path = ?")
+		params.append(str(file_path).strip())
+	if not updates:
+		return
+	params.append(int(material_id))
+	with _get_connection() as conn:
+		conn.execute(f"UPDATE materials SET {', '.join(updates)} WHERE id = ?", params)
 
 
-def get_material_counts_by_course():
-    with _connection() as conn:
-        rows = conn.execute(
-            "SELECT course_id, COUNT(*) FROM materials "
-            "WHERE course_id IS NOT NULL GROUP BY course_id"
-        ).fetchall()
-        return {course_id: count for course_id, count in rows}
+def touch_material_opened(material_id: int) -> None:
+	with _get_connection() as conn:
+		conn.execute(
+			"UPDATE materials SET last_opened_at = ? WHERE id = ?",
+			(_utc_now_iso(), int(material_id)),
+		)
 
 
-def get_materials(course_id=None, order_by_recent=False):
-    query = "SELECT id, course_id, title, material_type, file_path FROM materials"
-    params = ()
-    if course_id is not None:
-        query += " WHERE course_id = ?"
-        params = (course_id,)
-    if order_by_recent:
-        query += " ORDER BY (last_opened_at IS NULL) ASC, last_opened_at DESC, id DESC"
-    else:
-        query += " ORDER BY id DESC"
-    with _connection() as conn:
-        return conn.execute(query, params).fetchall()
+def delete_material(material_id: int) -> None:
+	with _get_connection() as conn:
+		conn.execute("DELETE FROM materials WHERE id = ?", (int(material_id),))
 
 
-def get_quizzes(course_id=None):
-    query = (
-        "SELECT id, course_id, title, material_type, file_path FROM materials "
-        "WHERE material_type = 'quiz'"
-    )
-    params = ()
-    if course_id is not None:
-        query += " AND course_id = ?"
-        params = (course_id,)
-    query += " ORDER BY id DESC"
-    with _connection() as conn:
-        return conn.execute(query, params).fetchall()
+# ── Material reading progress ──────────────────────────────────────────────
+def get_material_progress(material_id: int) -> dict[str, Any]:
+	with _get_connection() as conn:
+		row = conn.execute(
+			"SELECT last_page, last_mode, last_section_id FROM materials WHERE id = ?",
+			(int(material_id),),
+		).fetchone()
+	if not row:
+		return {"last_page": 1, "last_mode": "", "last_section_id": None}
+	return {
+		"last_page": int(row["last_page"] or 1),
+		"last_mode": str(row["last_mode"] or ""),
+		"last_section_id": row["last_section_id"],
+	}
 
 
-if __name__ == "__main__":
-    initialize_database()
-    print("Database initialized successfully.")
+def update_material_progress(
+	material_id: int,
+	last_page: int | None = None,
+	last_mode: str | None = None,
+	last_section_id: str | None = None,
+) -> None:
+	updates: list[str] = []
+	params: list[Any] = []
+	if last_page is not None:
+		updates.append("last_page = ?")
+		params.append(max(1, int(last_page)))
+	if last_mode is not None:
+		updates.append("last_mode = ?")
+		params.append(str(last_mode))
+	if last_section_id is not None:
+		updates.append("last_section_id = ?")
+		params.append(str(last_section_id))
+	if not updates:
+		return
+	params.append(int(material_id))
+	with _get_connection() as conn:
+		conn.execute(f"UPDATE materials SET {', '.join(updates)} WHERE id = ?", params)
+
+
+# ── Flashcard SRS state ────────────────────────────────────────────────────
+def get_card_srs_map(material_id: int) -> dict[str, dict[str, Any]]:
+	with _get_connection() as conn:
+		rows = conn.execute(
+			"""
+			SELECT material_id, card_id, state_json, due_at,
+			       mastery, reps, lapses, last_reviewed_at
+			FROM card_srs_state
+			WHERE material_id = ?
+			""",
+			(int(material_id),),
+		).fetchall()
+	return {row["card_id"]: dict(row) for row in rows}
+
+
+def upsert_card_srs(
+	material_id: int,
+	card_id: str,
+	state_json: str,
+	due_at: str | None = None,
+	mastery: str = "new",
+	reps: int = 0,
+	lapses: int = 0,
+	last_reviewed_at: str | None = None,
+) -> None:
+	with _get_connection() as conn:
+		conn.execute(
+			"""
+			INSERT INTO card_srs_state (
+				material_id, card_id, state_json, due_at,
+				mastery, reps, lapses, last_reviewed_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(material_id, card_id) DO UPDATE SET
+				state_json = excluded.state_json,
+				due_at = excluded.due_at,
+				mastery = excluded.mastery,
+				reps = excluded.reps,
+				lapses = excluded.lapses,
+				last_reviewed_at = excluded.last_reviewed_at
+			""",
+			(
+				int(material_id),
+				str(card_id),
+				str(state_json),
+				due_at,
+				str(mastery or "new"),
+				int(reps),
+				int(lapses),
+				last_reviewed_at,
+			),
+		)
+
+
+def reset_card_srs(material_id: int, card_id: str | None = None) -> None:
+	with _get_connection() as conn:
+		if card_id is None:
+			conn.execute(
+				"DELETE FROM card_srs_state WHERE material_id = ?",
+				(int(material_id),),
+			)
+		else:
+			conn.execute(
+				"DELETE FROM card_srs_state WHERE material_id = ? AND card_id = ?",
+				(int(material_id), str(card_id)),
+			)
+
+
+# ── Study / Pomodoro sessions ──────────────────────────────────────────────
+def log_study_session(
+	material_id: int | None,
+	mode: str,
+	preset_name: str,
+	focus_minutes: int,
+	break_minutes: int,
+	completed_at: str | None = None,
+) -> int:
+	ts = completed_at or _utc_now_iso()
+	with _get_connection() as conn:
+		cursor = conn.execute(
+			"""
+			INSERT INTO study_sessions (
+				material_id, mode, preset_name,
+				focus_minutes, break_minutes, completed_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?)
+			""",
+			(
+				int(material_id) if material_id is not None else None,
+				str(mode or ""),
+				str(preset_name or ""),
+				int(focus_minutes),
+				int(break_minutes),
+				ts,
+			),
+		)
+		return int(cursor.lastrowid)
+
+
+def get_study_session_stats(material_id: int | None = None) -> dict[str, int]:
+	local_today = datetime.now().astimezone().date()
+	with _get_connection() as conn:
+		if material_id is None:
+			rows = conn.execute("SELECT focus_minutes, completed_at FROM study_sessions").fetchall()
+		else:
+			rows = conn.execute(
+				"SELECT focus_minutes, completed_at FROM study_sessions WHERE material_id = ?",
+				(int(material_id),),
+			).fetchall()
+
+	total_sessions = len(rows)
+	total_minutes = 0
+	today_sessions = 0
+	today_minutes = 0
+
+	for row in rows:
+		mins = int(row["focus_minutes"] or 0)
+		total_minutes += mins
+		raw_ts = str(row["completed_at"] or "").strip()
+		if not raw_ts:
+			continue
+		try:
+			parsed = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+			row_date = parsed.astimezone().date() if parsed.tzinfo is not None else parsed.date()
+		except ValueError:
+			continue
+		if row_date == local_today:
+			today_sessions += 1
+			today_minutes += mins
+
+	return {
+		"total_sessions": total_sessions,
+		"total_minutes": total_minutes,
+		"today_sessions": today_sessions,
+		"today_minutes": today_minutes,
+	}

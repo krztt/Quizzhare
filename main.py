@@ -6,7 +6,7 @@ import flet as ft
 import theme as t
 from database import (
     add_material,
-    create_course,
+    add_course,
     delete_course,
     delete_material,
     get_courses,
@@ -50,6 +50,10 @@ def main(page: ft.Page):
     active_course_title = [""]
     current_view = ["courses"]
     compact = [False]
+    narrow = [False]
+    in_subview = [False]
+    search_query = [""]
+    active_filter = ["all"]
     assets_dir = Path(__file__).parent / "assets"
     imports_dir = assets_dir / "imports"
     file_picker = ft.FilePicker()
@@ -66,9 +70,18 @@ def main(page: ft.Page):
     page_heading = t.page_title("My courses")
     page_subtitle = t.subtitle("")
     back_link = t.ghost_button("All courses", ft.Icons.ARROW_BACK, lambda _: show_courses(), visible=False)
+
+    # Search + filter bar (Section A). No expand=True on the field so it never
+    # conflicts with non-flex containers or Row(wrap=True); it gets a fixed
+    # width from its wrapper container in render_grid_only().
+    search_field = t.text_field("Search courses, reviewers, quizzes...", dense=True)
+    search_field.on_change = lambda e: on_search_change(e.control.value)
+    filter_row = ft.Container()
+
     course_grid = ft.GridView(max_extent=300, child_aspect_ratio=1.5, spacing=16, run_spacing=16, expand=True)
     material_list = ft.ListView(spacing=10, expand=True, visible=False)
     empty_holder = ft.Container(visible=False)
+    grid_area = ft.Column(spacing=12, scroll=ft.ScrollMode.AUTO, expand=True, visible=False)
 
     def set_heading(title, sub=""):
         page_heading.value = title
@@ -169,7 +182,7 @@ def main(page: ft.Page):
             text_control.color = t.TEXT if active else t.MUTED
             text_control.weight = ft.FontWeight.W_600 if active else ft.FontWeight.W_500
 
-    def show_panels(toolbar=False, grid=False, items=False, form=False, reviewer=False, quiz=False, empty=False):
+    def show_panels(toolbar=False, grid=False, items=False, form=False, reviewer=False, quiz=False, empty=False, library=False):
         course_actions.visible = toolbar
         back_link.visible = toolbar
         course_form.visible = form
@@ -178,6 +191,9 @@ def main(page: ft.Page):
         course_grid.visible = grid
         material_list.visible = items
         empty_holder.visible = empty
+        filter_row.visible = library
+        stats_row.visible = library
+        grid_area.visible = library
 
     # ── Material tiles ─────────────────────────────────────────────────────
     def edit_material_title(material):
@@ -185,6 +201,7 @@ def main(page: ft.Page):
             if update_material(material[0], title):
                 status_text.value = f"Renamed material to {title}."
                 refresh_current_view()
+                render_library()
                 return None
             return "This material no longer exists."
 
@@ -197,6 +214,7 @@ def main(page: ft.Page):
             else:
                 status_text.value = "This material no longer exists."
             refresh_current_view()
+            render_library()
 
         confirm_delete(
             "Delete material?",
@@ -207,8 +225,6 @@ def main(page: ft.Page):
     def material_tile(material, course_names=None):
         label, icon, color = MATERIAL_KINDS.get(material[3], ("File", ft.Icons.INSERT_DRIVE_FILE, t.MUTED))
         meta = [t.pill(label, color)]
-        if material[3] == "pdf" and material[4] and Path(material[4]).with_suffix(".revx").exists():
-            meta.append(t.pill("Notes", t.WARN))
         if course_names and material[1] in course_names:
             meta.append(ft.Text(course_names[material[1]], size=12, color=t.MUTED))
         tile = ft.Container(
@@ -254,26 +270,21 @@ def main(page: ft.Page):
             touch_material_opened(material_id)
 
         def return_to_main(_=None):
+            in_subview[0] = False
             page.controls.clear()
             page.title = "Quizzhare"
             t.apply_theme(page)
             page.padding = 0
-            page.on_resize = apply_layout
-            page.on_keyboard_event = None
             page.add(app_layout)
-            apply_layout(update=False)
             refresh_current_view()
-
-        page.on_resize = None
-        page.on_keyboard_event = None
 
         if material_type == "quiz":
             from components.quiz_card import build_view
-            viewer = build_view(page, file_path, return_to_main)
         else:
             from components.pdf_viewer import build_view
-            viewer = build_view(page, file_path, return_to_main, material_id=material_id)
+        viewer = build_view(page, file_path, return_to_main)
 
+        in_subview[0] = True
         page.controls.clear()
         page.title = "Quizzhare"
         page.padding = 0
@@ -403,17 +414,9 @@ def main(page: ft.Page):
         active_course_title[0] = course_title
         current_view[0] = "course"
         highlight_nav("courses")
-        materials = get_materials(course_id)
-        set_heading(course_title, plural(len(materials), "material"))
-        show_panels(toolbar=True, items=True)
-        material_list.controls = [material_tile(material) for material in materials] or [
-            t.empty_state(
-                ft.Icons.FOLDER_OPEN,
-                "No materials yet",
-                "Import a PDF, reviewer, or quiz, or create one from the buttons above.",
-            )
-        ]
-        page.update()
+        set_heading(course_title, "")
+        show_panels(toolbar=True, library=True)
+        render_library()
 
     # ── Reviewer maker ─────────────────────────────────────────────────────
     reviewer_title_field = t.text_field("Reviewer title", autofocus=True)
@@ -446,6 +449,7 @@ def main(page: ft.Page):
     def close_reviewer_maker(_=None):
         reviewer_maker_panel.visible = False
         refresh_current_view()
+        render_library()
 
     def save_new_reviewer(_):
         title = (reviewer_title_field.value or "").strip()
@@ -526,7 +530,7 @@ def main(page: ft.Page):
         )
         answer_field = t.text_field(
             "Correct answer",
-            helper="For multiple choice, type one of the options exactly.",
+            helper_text="For multiple choice, type one of the options exactly.",
             expand=True,
         )
         delete_button = t.icon_button(ft.Icons.DELETE_OUTLINE, "Remove question")
@@ -569,6 +573,7 @@ def main(page: ft.Page):
     def close_quiz_maker(_=None):
         quiz_maker_panel.visible = False
         refresh_current_view()
+        render_library()
 
     def save_new_quiz(_):
         title = (quiz_title_field.value or "").strip()
@@ -613,8 +618,10 @@ def main(page: ft.Page):
             return
 
         quiz_status.value = ""
-        saved_course_title = quiz_course[1]
+        saved_course_id, saved_course_title = quiz_course
         close_quiz_maker()
+        select_course(saved_course_id, saved_course_title)
+        render_library()
         status_text.value = f"Saved quiz to {saved_course_title}."
         page.update()
 
@@ -694,6 +701,7 @@ def main(page: ft.Page):
                 add_material(active_course_id[0], document.title, document.file_type.lower(), str(stored_path))
                 status_text.value = f"Imported material: {document.title}"
                 select_course(active_course_id[0], active_course_title[0])
+                render_library()
             except (OSError, ValueError) as error:
                 status_text.value = str(error)
         page.update()
@@ -713,6 +721,7 @@ def main(page: ft.Page):
                 add_material(active_course_id[0], quiz["title"], "quiz", str(stored_path))
                 status_text.value = f"Imported quiz: {quiz['title']}"
                 select_course(active_course_id[0], active_course_title[0])
+                render_library()
             except (OSError, ValueError) as error:
                 status_text.value = str(error)
         page.update()
@@ -766,6 +775,220 @@ def main(page: ft.Page):
             show_shared()
         else:
             show_courses()
+
+    # ── Library (stats, filters, material grid) ────────────────────────────
+    courses_cache = []
+    materials_cache = []
+
+    def course_name_map():
+        return {course[0]: course[1] for course in courses_cache}
+
+    def _kind_group(material_type):
+        if material_type == "quiz":
+            return "quizzes"
+        return "docs"
+
+    def _material_search_text(item):
+        material_id, course_id, title, material_type = item[0], item[1], item[2], item[3]
+        course_title = course_name_map().get(course_id, "")
+        return f"{title} {course_title} {material_type}".casefold()
+
+    def _filtered_materials():
+        query = search_query[0].strip().casefold()
+        items = []
+        for item in materials_cache:
+            if active_filter[0] != "all" and _kind_group(item[3]) != active_filter[0]:
+                continue
+            if query and query not in _material_search_text(item):
+                continue
+            items.append(item)
+        return items
+
+    def on_search_change(value):
+        search_query[0] = value or ""
+        render_grid_only()
+
+    def set_filter(key):
+        active_filter[0] = key
+        render_library()
+
+    def _filter_chip(key, label):
+        selected = active_filter[0] == key
+        return ft.Container(
+            content=ft.Text(label, size=13, weight=ft.FontWeight.W_600,
+                            color=t.PRIMARY if selected else t.MUTED),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+            border_radius=20,
+            bgcolor=t.PRIMARY_SOFT if selected else t.PANEL,
+            border=ft.Border.all(1, t.PRIMARY if selected else t.LINE),
+            ink=True,
+            on_click=lambda _, k=key: set_filter(k),
+        )
+
+    def _stat_card(label: str, value: int, icon_name, color: str, expand: bool = False) -> ft.Container:
+        # tight=True keeps each card at its natural width; otherwise a Row with
+        # wrap=True gives every child 100% width and stacks them vertically.
+        return ft.Container(
+            content=ft.Row([
+                ft.Container(
+                    content=ft.Icon(icon_name, size=18, color=color),
+                    padding=8,
+                    border_radius=10,
+                    bgcolor=t.alpha(color, 0.14),
+                ),
+                ft.Column([
+                    ft.Text(str(value), size=16, weight=ft.FontWeight.W_700, color=t.TEXT),
+                    ft.Text(label, size=11, color=t.MUTED),
+                ], spacing=0),
+            ], spacing=10, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            bgcolor=t.PANEL,
+            border_radius=12,
+            border=ft.Border.all(1, t.LINE),
+            expand=expand,
+        )
+
+    stats_row = ft.Row(spacing=12, run_spacing=10, wrap=True)
+
+    def _build_material_card(item, cmap, *, expand=False):
+        material_id, course_id, title, material_type, file_path = item[0], item[1], item[2], item[3], item[4]
+        label, icon, color = MATERIAL_KINDS.get(material_type, ("File", ft.Icons.INSERT_DRIVE_FILE, t.MUTED))
+        meta = [t.pill(label, color)]
+        if course_id in cmap:
+            meta.append(ft.Text(cmap[course_id], size=12, color=t.MUTED))
+        return ft.Container(
+            content=ft.Row([
+                ft.Container(
+                    content=ft.Icon(icon, color=color, size=22),
+                    width=44,
+                    height=44,
+                    border_radius=12,
+                    bgcolor=t.alpha(color, 0.14),
+                    alignment=ft.Alignment(0, 0),
+                ),
+                ft.Column([
+                    ft.Text(title, size=15, weight=ft.FontWeight.W_600, color=t.TEXT,
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Row(meta, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ], spacing=4, expand=True),
+                ft.PopupMenuButton(
+                    icon=ft.Icons.MORE_VERT,
+                    icon_color=t.MUTED,
+                    items=[
+                        ft.PopupMenuItem(content="Rename", icon=ft.Icons.EDIT,
+                                         on_click=lambda _, mid=material_id: rename_material_by_id(mid)),
+                        ft.PopupMenuItem(content="Delete", icon=ft.Icons.DELETE,
+                                         on_click=lambda _, mid=material_id: delete_material_by_id(mid)),
+                    ],
+                ),
+            ], spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            bgcolor=t.PANEL,
+            border_radius=14,
+            border=ft.Border.all(1, t.LINE),
+            ink=True,
+            # Section C: no col={...} — inside chunked ft.Rows the cards simply
+            # share the line via expand=True.
+            expand=True,
+            on_click=lambda _, path=file_path, mt=material_type, mid=material_id: launch_viewer(path, mt, mid),
+        )
+
+    def rename_material_by_id(material_id):
+        material = next((m for m in get_materials() if m[0] == material_id), None)
+        if material is None:
+            status_text.value = "This material no longer exists."
+            page.update()
+            return
+        edit_material_title(material)
+
+    def delete_material_by_id(material_id):
+        material = next((m for m in get_materials() if m[0] == material_id), None)
+        if material is None:
+            status_text.value = "This material no longer exists."
+            page.update()
+            return
+        remove_material(material)
+
+    def handle_new_reviewer(_=None):
+        open_reviewer_maker()
+
+    def _grid_columns() -> int:
+        w = page.width or 1000
+        content_w = w - (260 if not narrow[0] else 24)
+        if content_w < 540:
+            return 1
+        if content_w < 900:
+            return 2
+        return 3
+
+    last_cols = [_grid_columns()]
+
+    def render_grid_only():
+        if in_subview[0]:
+            return
+        chips = [
+            _filter_chip("all", "All"),
+            _filter_chip("docs", "Reviewers & PDFs"),
+            _filter_chip("quizzes", "Quizzes"),
+        ]
+        if narrow[0]:
+            filter_row.content = ft.Column(
+                [ft.Row(chips, spacing=6, wrap=True), search_field],
+                spacing=8,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        else:
+            filter_row.content = ft.Row(
+                [*chips, ft.Container(expand=True), ft.Container(content=search_field, width=280)],
+                spacing=6,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+
+        items = _filtered_materials()
+        cmap = course_name_map()
+        grid_area.controls.clear()
+
+        if not items:
+            heading = "No matching items" if search_query[0].strip() else "This space is empty"
+            sub = (
+                "Try clearing the search query or switching filters."
+                if search_query[0].strip()
+                else "Create a reviewer from a strategy template, import a PDF/DOCX/TXT, or build a quiz."
+            )
+            grid_area.controls.append(t.empty_state(
+                ft.Icons.AUTO_STORIES,
+                heading,
+                sub,
+                action=t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),
+            ))
+        else:
+            cols = _grid_columns()
+            last_cols[0] = cols
+            cards = [_build_material_card(item, cmap) for item in items]
+            # Section D: chunked plain ft.Rows instead of ft.ResponsiveRow.
+            for i in range(0, len(cards), cols):
+                chunk = cards[i : i + cols]
+                while len(chunk) < cols:
+                    chunk.append(ft.Container(expand=True))
+                grid_area.controls.append(
+                    ft.Row(chunk, spacing=12, vertical_alignment=ft.CrossAxisAlignment.START)
+                )
+        page.update()
+
+    def render_library():
+        nonlocal courses_cache, materials_cache
+        courses_cache = get_courses()
+        materials_cache = get_materials(active_course_id[0]) \
+            if active_course_id[0] is not None else get_materials(order_by_recent=True)
+        total_docs = sum(1 for m in materials_cache if _kind_group(m[3]) == "docs")
+        total_quizzes = sum(1 for m in materials_cache if _kind_group(m[3]) == "quizzes")
+        stats_row.wrap = narrow[0]
+        stats_row.controls = [
+            _stat_card("Courses", len(courses_cache), ft.Icons.FOLDER_OUTLINED, t.PRIMARY, expand=not narrow[0]),
+            _stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, expand=not narrow[0]),
+            _stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=not narrow[0]),
+        ]
+        render_grid_only()
 
     # ── Course toolbar ─────────────────────────────────────────────────────
     course_actions = ft.Row([
@@ -827,6 +1050,9 @@ def main(page: ft.Page):
             empty_holder,
             course_grid,
             material_list,
+            stats_row,
+            filter_row,
+            grid_area,
             status_bar,
         ], expand=True, spacing=16),
         expand=True,
@@ -859,22 +1085,32 @@ def main(page: ft.Page):
     )
 
     def apply_layout(_=None, update=True):
-        narrow = (page.width or 1000) < 720
-        compact[0] = narrow
-        sidebar.visible = not narrow
-        bottom_bar.visible = narrow
-        mobile_new_course.visible = narrow
-        main_content.padding = ft.Padding.symmetric(horizontal=16 if narrow else 32, vertical=12 if narrow else 24)
-        page_heading.size = 22 if narrow else 28
-        course_grid.max_extent = 520 if narrow else 300
-        course_grid.child_aspect_ratio = 2.8 if narrow else 1.5
-        course_grid.spacing = course_grid.run_spacing = 12 if narrow else 16
-        course_actions.wrap = not narrow
-        course_actions.scroll = ft.ScrollMode.AUTO if narrow else None
+        is_narrow = (page.width or 1000) < 720
+        compact[0] = is_narrow
+        sidebar.visible = not is_narrow
+        bottom_bar.visible = is_narrow
+        mobile_new_course.visible = is_narrow
+        main_content.padding = ft.Padding.symmetric(horizontal=16 if is_narrow else 32, vertical=12 if is_narrow else 24)
+        page_heading.size = 22 if is_narrow else 28
+        course_grid.max_extent = 520 if is_narrow else 300
+        course_grid.child_aspect_ratio = 2.8 if is_narrow else 1.5
+        course_grid.spacing = course_grid.run_spacing = 12 if is_narrow else 16
+        course_actions.wrap = not is_narrow
+        course_actions.scroll = ft.ScrollMode.AUTO if is_narrow else None
         if update:
             page.update()
 
-    page.on_resize = apply_layout
+    # Section D: resize handler for the library grid — re-renders when the
+    # narrow breakpoint or the computed column count changes.
+    def on_resize(_=None):
+        if in_subview[0]:
+            return
+        was_narrow = narrow[0]
+        narrow[0] = (page.width or 1000) < 760
+        if narrow[0] != was_narrow or _grid_columns() != last_cols[0]:
+            render_library()
+
+    page.on_resize = on_resize
     apply_layout(update=False)
     highlight_nav("courses")
     page.add(app_layout)
