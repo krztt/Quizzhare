@@ -1,0 +1,51 @@
+{
+  "version": 3,
+  "title": "test",
+  "source_pdf": "",
+  "preferred_mode": "cards",
+  "pomodoro_preset": "25/5",
+  "bookmarks": [],
+  "page_notes": {},
+  "cards": [
+    {
+      "id": "card-3d851c1f03",
+      "front": "Sample prompt: Replace this with your first question or term.",
+      "back": "Sample answer: Press 1\u20134 (Again/Hard/Good/Easy) after flipping to schedule the next review.",
+      "section_id": "sec-294fb5f702",
+      "line_id": "",
+      "source_entry_id": "",
+      "tags": [
+        "Starter"
+      ]
+    },
+    {
+      "id": "card-2616dd6e69",
+      "front": "How do you add or edit manual cards?",
+      "back": "Click 'Add card' or 'Manage' in the top bar of Flashcards mode.",
+      "section_id": "sec-294fb5f702",
+      "line_id": "",
+      "source_entry_id": "",
+      "tags": [
+        "Starter"
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "id": "sec-294fb5f702",
+      "heading": "Deck Notes",
+      "page_number": null,
+      "lines": [
+        {
+          "id": "ln-f31f6a2ba3",
+          "text": "Use this section for background context, or highlight terms in Study mode to auto-add cards."
+        }
+      ],
+      "annotations": [],
+      "cue_questions": [],
+      "summary": "",
+      "feynman_explanation": "",
+      "gap_flags": []
+    }
+  ]
+}

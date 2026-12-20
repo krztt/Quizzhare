@@ -1874,9 +1874,10 @@ def build_view(
 
 					document_lines.append(ft.Column(block_controls, spacing=4))
 
+			paper_w = min(860, max(280, int((page.width or 1000) - (380 if drawer_open[0] and not narrow[0] else 64))))
 			paper = ft.Container(
 				content=ft.Column(document_lines, spacing=10),
-				col={"xs": 12, "md": 11, "lg": 9},
+				width=paper_w,
 				padding=ft.Padding.all(16 if narrow[0] else 28),
 				bgcolor=t.PANEL if edit_mode[0] else paper_cfg["bg"],
 				border_radius=14,
@@ -1887,12 +1888,7 @@ def build_view(
 					offset=ft.Offset(0, 8),
 				),
 			)
-			content_area.controls.append(ft.ResponsiveRow(
-				[paper],
-				columns=12,
-				alignment=ft.MainAxisAlignment.CENTER,
-				run_spacing=8,
-			))
+			content_area.controls.append(paper)
 
 	def _render_page_view():
 		page_note_field.value = document.page_notes.get(str(current_page[0]), "")
@@ -1923,6 +1919,10 @@ def build_view(
 	def render_content_only():
 		refresh_badge()
 		paper_cfg = t.PAPER_THEMES[paper_theme_key[0]]
+		content_width = max(
+			280,
+			int((page.width or 1000) - (380 if drawer_open[0] and not narrow[0] else 64)),
+		)
 		if view_mode[0] == "page" and pdf_available:
 			workspace_panel.content = page_view_container
 			_render_page_view()
@@ -1937,6 +1937,7 @@ def build_view(
 				on_refresh=render_content_only,
 				on_switch_study=lambda: set_view_mode("study"),
 				on_status=lambda msg: set_status(msg, update_now=True),
+				content_width=content_width,
 			)
 		elif view_mode[0] == "cornell":
 			workspace_panel.content = content_area
@@ -1951,6 +1952,7 @@ def build_view(
 				on_refresh=render_content_only,
 				on_switch_study=lambda: toggle_edit_mode(True),
 				on_status=lambda msg: set_status(msg, update_now=True),
+				content_width=content_width,
 			)
 		elif view_mode[0] == "cards":
 			workspace_panel.content = content_area
@@ -1961,6 +1963,7 @@ def build_view(
 				on_dirty=lambda: set_dirty(True, update_now=True),
 				on_refresh=render_content_only,
 				on_status=lambda msg: set_status(msg, update_now=True),
+				content_width=content_width,
 			)
 		else:
 			workspace_panel.content = content_area

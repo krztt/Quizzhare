@@ -519,8 +519,10 @@ class ClozeController:
 		on_refresh,
 		on_switch_study,
 		on_status,
+		content_width: int = 1020,
 	) -> list[ft.Control]:
 		is_dark = paper_cfg["dark"]
+		card_width = min(860, max(280, content_width))
 		all_entries: list[HighlightEntry] = []
 		for sec in sections:
 			sec.ensure_line_ids()
@@ -552,7 +554,6 @@ class ClozeController:
 				ft.Text("Cloze Active Recall", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
 				t.pill(f"Got it {got_count}/{total_blanks}", t.SUCCESS if got_count else t.MUTED),
 				t.pill(f"Missed {miss_count}", t.DANGER if miss_count else t.MUTED),
-				ft.Container(expand=True),
 				ft.Switch(label="Note hints", value=self.show_hints, on_change=toggle_hints),
 				t.ghost_button("Reveal all", ft.Icons.VISIBILITY, reveal_all, disabled=total_blanks == 0),
 				t.ghost_button("Reset", ft.Icons.VISIBILITY_OFF, hide_reset, disabled=total_blanks == 0),
@@ -562,7 +563,7 @@ class ClozeController:
 			bgcolor=t.PANEL,
 			border_radius=12,
 			border=ft.Border.all(1, t.LINE),
-			width=980,
+			width=min(980, content_width),
 		)
 
 		controls: list[ft.Control] = [toolbar]
@@ -649,7 +650,7 @@ class ClozeController:
 							padding=10,
 							border_radius=8,
 							bgcolor=bg_hi,
-							border=ft.Border(left=ft.BorderSide(3, accent)),
+							border=ft.Border.all(1, accent),
 						))
 					else:
 						prompt = f"Hint: {full_entry.note.strip()}" if self.show_hints and full_entry.note.strip() else "Hidden key line — recall it from memory, then tap to reveal."
@@ -671,13 +672,13 @@ class ClozeController:
 
 			card = ft.Container(
 				content=ft.Column(sec_lines, spacing=10),
-				col={"xs": 12, "md": 11, "lg": 9},
+				width=card_width,
 				padding=16 if narrow else 26,
 				bgcolor=paper_cfg["bg"],
 				border_radius=14,
 				border=ft.Border.all(1, paper_cfg["border"]),
 			)
-			controls.append(ft.ResponsiveRow([card], columns=12, alignment=ft.MainAxisAlignment.CENTER))
+			controls.append(card)
 
 		return controls
 
@@ -744,8 +745,11 @@ class CornellController:
 		on_refresh,
 		on_switch_study,
 		on_status,
+		content_width: int = 1020,
 	) -> list[ft.Control]:
 		is_dark = paper_cfg["dark"]
+		card_width = min(1020, max(280, content_width))
+		zone_width = card_width - (28 if narrow else 0)
 
 		def toggle_cover(_):
 			self.cover_notes = not self.cover_notes
@@ -806,7 +810,6 @@ class CornellController:
 				content=ft.Row([
 					ft.Icon(ft.Icons.VIEW_COLUMN_OUTLINED, size=18, color=t.PRIMARY),
 					ft.Text("Cornell 3-Zone Notes", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
-					ft.Container(expand=True),
 					ft.Switch(
 						label="Cover notes (self-quiz)",
 						value=self.cover_notes,
@@ -818,7 +821,7 @@ class CornellController:
 				bgcolor=t.PANEL,
 				border_radius=12,
 				border=ft.Border.all(1, t.LINE),
-				width=1020,
+				width=card_width,
 			)
 		]
 
@@ -885,7 +888,8 @@ class CornellController:
 				bgcolor=paper_cfg["bg"],
 				border=ft.Border.all(1, paper_cfg["border"]),
 				border_radius=10,
-				col={"xs": 12, "md": 4},
+				width=zone_width if narrow else None,
+				expand=None if narrow else 4,
 			)
 
 			is_hidden = self.cover_notes and section.id not in self.peeked_section_ids
@@ -940,8 +944,18 @@ class CornellController:
 				bgcolor=paper_cfg["bg"],
 				border=ft.Border.all(1, paper_cfg["border"]),
 				border_radius=10,
-				col={"xs": 12, "md": 8},
+				width=zone_width if narrow else None,
+				expand=None if narrow else 8,
 			)
+			zone_layout: ft.Control
+			if narrow:
+				zone_layout = ft.Column([cue_zone, notes_zone], spacing=10)
+			else:
+				zone_layout = ft.Row(
+					[cue_zone, notes_zone],
+					spacing=10,
+					vertical_alignment=ft.CrossAxisAlignment.START,
+				)
 
 			def on_summary_change(e, s=section):
 				s.summary = e.control.value
@@ -965,16 +979,16 @@ class CornellController:
 			card = ft.Container(
 				content=ft.Column([
 					ft.Text(section.heading, size=font_size + 4, weight=ft.FontWeight.W_700, color=paper_cfg["text"]),
-					ft.ResponsiveRow([cue_zone, notes_zone], columns=12, spacing=10, run_spacing=10),
+					zone_layout,
 					summary_field,
 				], spacing=10),
-				col={"xs": 12, "lg": 11},
+				width=card_width,
 				padding=14 if narrow else 20,
 				bgcolor=paper_cfg["bg"],
 				border_radius=14,
 				border=ft.Border.all(1, paper_cfg["border"]),
 			)
-			controls.append(ft.ResponsiveRow([card], columns=12, alignment=ft.MainAxisAlignment.CENTER))
+			controls.append(card)
 
 		return controls
 
@@ -1207,7 +1221,9 @@ class FlashcardsController:
 		on_dirty,
 		on_refresh,
 		on_status,
+		content_width: int = 1020,
 	) -> list[ft.Control]:
+		content_width = max(280, content_width)
 		self._load_srs()
 		all_cards = document.get_study_cards(include_highlights=self.include_highlights)
 		sig = tuple(card.id for card in all_cards)
@@ -1235,7 +1251,6 @@ class FlashcardsController:
 					t.pill(f"Reviewing {stats['reviewing']}", t.PRIMARY),
 					t.pill(f"Mastered {stats['mastered']}", t.SUCCESS),
 					t.pill(engine_label, t.MUTED),
-					ft.Container(expand=True),
 					t.primary_button("Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh)),
 					t.secondary_button("Manage", ft.Icons.EDIT_OUTLINED, lambda _: self.open_manage_dialog(document, on_dirty, on_refresh)),
 					t.icon_button(ft.Icons.RESTART_ALT, "Reset SRS progress", lambda _: self._confirm_reset_srs(document, on_refresh, on_status), color=t.MUTED),
@@ -1254,7 +1269,7 @@ class FlashcardsController:
 			bgcolor=t.PANEL,
 			border_radius=12,
 			border=ft.Border.all(1, t.LINE),
-			width=880,
+			width=min(880, content_width),
 		)
 
 		controls: list[ft.Control] = [header_bar]
@@ -1297,7 +1312,7 @@ class FlashcardsController:
 				bgcolor=t.PANEL,
 				border_radius=16,
 				border=ft.Border.all(1, t.LINE),
-				width=min(620, 880),
+				width=min(620, content_width),
 			)
 			controls.append(summary_card)
 			return controls
@@ -1344,7 +1359,7 @@ class FlashcardsController:
 					padding=12,
 				),
 			], spacing=8),
-			width=min(680, 880),
+			width=min(680, content_width),
 			padding=22 if not narrow else 16,
 			bgcolor=paper_cfg["bg"],
 			border_radius=18,
@@ -1355,7 +1370,7 @@ class FlashcardsController:
 
 		progress_bar = ft.Container(
 			content=ft.ProgressBar(value=progress_val, color=t.PRIMARY, bgcolor=t.RAISED, height=6),
-			width=min(680, 880),
+			width=min(680, content_width),
 			border_radius=6,
 		)
 

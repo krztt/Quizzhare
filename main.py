@@ -843,7 +843,7 @@ def main(page: ft.Page):
 	materials_cache: list[MaterialItem] = []
 
 	status_text = ft.Text("Ready.", color=t.MUTED, size=13, expand=True)
-	search_field = t.text_field("Search courses, reviewers, quizzes...", dense=True, expand=True)
+	search_field = t.text_field("Search courses, reviewers, quizzes...", dense=True)
 
 	sidebar_container = ft.Container(
 		width=248,
@@ -853,7 +853,7 @@ def main(page: ft.Page):
 		padding=14,
 	)
 	topbar_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
-	filter_row = ft.Row(spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+	filter_row = ft.Container()
 	stats_row = ft.Row(spacing=10, wrap=True)
 	grid_area = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO)
 	status_bar = ft.Container(
@@ -1320,7 +1320,7 @@ def main(page: ft.Page):
 		page.show_dialog(sheet)
 
 	# ── Library View rendering ─────────────────────────────────────────────
-	def _stat_card(label: str, value: int, icon_name, color: str) -> ft.Container:
+	def _stat_card(label: str, value: int, icon_name, color: str, expand: bool = False) -> ft.Container:
 		return ft.Container(
 			content=ft.Row([
 				ft.Container(
@@ -1333,11 +1333,12 @@ def main(page: ft.Page):
 					ft.Text(str(value), size=16, weight=ft.FontWeight.W_700, color=t.TEXT),
 					ft.Text(label, size=11, color=t.MUTED),
 				], spacing=0),
-			], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			], spacing=10, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
 			bgcolor=t.PANEL,
 			border_radius=12,
 			border=ft.Border.all(1, t.LINE),
+			expand=expand,
 		)
 
 	def _filter_chip(key: str, label: str) -> ft.Container:
@@ -1370,6 +1371,17 @@ def main(page: ft.Page):
 					continue
 			out.append(item)
 		return out
+
+	def _grid_columns() -> int:
+		w = page.width or 1000
+		content_w = w - (260 if not narrow[0] else 24)
+		if content_w < 540:
+			return 1
+		if content_w < 900:
+			return 2
+		return 3
+
+	last_cols = [_grid_columns()]
 
 	def _build_material_card(item: MaterialItem, cmap: dict[int, str]) -> ft.Container:
 		is_quiz = _is_quiz_material(item)
@@ -1453,7 +1465,7 @@ def main(page: ft.Page):
 					*actions,
 				], spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			], spacing=10),
-			col={"xs": 12, "sm": 6, "lg": 4},
+			expand=True,
 			padding=14,
 			bgcolor=t.PANEL,
 			border_radius=14,
@@ -1465,13 +1477,25 @@ def main(page: ft.Page):
 	def render_grid_only():
 		if in_subview[0]:
 			return
-		filter_row.controls = [
+		cols = _grid_columns()
+		last_cols[0] = cols
+		chips = [
 			_filter_chip("all", "All"),
 			_filter_chip("docs", "Reviewers & PDFs"),
 			_filter_chip("quizzes", "Quizzes"),
-			ft.Container(width=8),
-			ft.Container(content=search_field, width=260 if not narrow[0] else None, expand=narrow[0]),
 		]
+		if narrow[0]:
+			filter_row.content = ft.Column(
+				[ft.Row(chips, spacing=6, wrap=True), search_field],
+				spacing=8,
+				horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+			)
+		else:
+			filter_row.content = ft.Row(
+				[*chips, ft.Container(expand=True), ft.Container(content=search_field, width=280)],
+				spacing=6,
+				vertical_alignment=ft.CrossAxisAlignment.CENTER,
+			)
 
 		items = _filtered_materials()
 		cmap = course_name_map()
@@ -1492,7 +1516,13 @@ def main(page: ft.Page):
 			))
 		else:
 			cards = [_build_material_card(item, cmap) for item in items]
-			grid_area.controls.append(ft.ResponsiveRow(cards, columns=12, spacing=12, run_spacing=12))
+			for i in range(0, len(cards), cols):
+				chunk = cards[i : i + cols]
+				while len(chunk) < cols:
+					chunk.append(ft.Container(expand=True))
+				grid_area.controls.append(
+					ft.Row(chunk, spacing=12, vertical_alignment=ft.CrossAxisAlignment.START)
+				)
 		page.update()
 
 	def render_library():
@@ -1519,10 +1549,11 @@ def main(page: ft.Page):
 
 		total_quizzes = sum(1 for m in materials_cache if _is_quiz_material(m))
 		total_docs = len(materials_cache) - total_quizzes
+		stats_row.wrap = narrow[0]
 		stats_row.controls = [
-			_stat_card("Courses", len(courses_cache), ft.Icons.FOLDER_OUTLINED, t.PRIMARY),
-			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN),
-			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS),
+			_stat_card("Courses", len(courses_cache), ft.Icons.FOLDER_OUTLINED, t.PRIMARY, expand=not narrow[0]),
+			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, expand=not narrow[0]),
+			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=not narrow[0]),
 		]
 		render_grid_only()
 
@@ -1537,7 +1568,7 @@ def main(page: ft.Page):
 			return
 		was_narrow = narrow[0]
 		narrow[0] = (page.width or 1000) < 760
-		if narrow[0] != was_narrow:
+		if narrow[0] != was_narrow or _grid_columns() != last_cols[0]:
 			render_library()
 
 	page.on_resize = on_resize
