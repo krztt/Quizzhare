@@ -1,0 +1,54 @@
+{
+  "version": 3,
+  "title": "test",
+  "source_pdf": "",
+  "preferred_mode": "study",
+  "pomodoro_preset": "25/5",
+  "bookmarks": [],
+  "page_notes": {},
+  "cards": [],
+  "sections": [
+    {
+      "id": "sec-4f739b1bc2",
+      "heading": "Overview",
+      "page_number": null,
+      "lines": [
+        {
+          "id": "ln-d28fa95945",
+          "text": "Summarize the scope, objectives, or key themes of this reviewer."
+        }
+      ],
+      "annotations": [
+        {
+          "id": "hl-4b1ed79ece",
+          "line_id": "ln-d28fa95945",
+          "start": 0,
+          "end": 64,
+          "color": "yellow",
+          "note": "",
+          "quote": "Summarize the scope, objectives, or key themes of this reviewer."
+        }
+      ],
+      "cue_questions": [],
+      "summary": "",
+      "feynman_explanation": "",
+      "gap_flags": []
+    },
+    {
+      "id": "sec-4697e8e885",
+      "heading": "Key Concepts",
+      "page_number": null,
+      "lines": [
+        {
+          "id": "ln-fd4786a1a0",
+          "text": "Start typing or paste your notes here, then switch off Edit mode to highlight."
+        }
+      ],
+      "annotations": [],
+      "cue_questions": [],
+      "summary": "",
+      "feynman_explanation": "",
+      "gap_flags": []
+    }
+  ]
+}
