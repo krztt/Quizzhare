@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -33,7 +34,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
 		conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
-def init_db() -> None:
+def initialize_database() -> None:
 	"""Create tables and migrate missing columns on existing local_reviewer.db files."""
 	with _get_connection() as conn:
 		conn.execute("""
@@ -65,7 +66,7 @@ def init_db() -> None:
 				card_id TEXT NOT NULL,
 				state_json TEXT NOT NULL,
 				due_at TEXT,
-				mastery TEXT DEFAULT 'new',
+				mastery TEXT DEFAULT 'New',
 				reps INTEGER DEFAULT 0,
 				lapses INTEGER DEFAULT 0,
 				last_reviewed_at TEXT,
@@ -100,6 +101,10 @@ def init_db() -> None:
 		conn.execute("CREATE INDEX IF NOT EXISTS idx_study_sessions_completed ON study_sessions(completed_at)")
 
 
+# Alias kept for any script or test still calling init_db()
+init_db = initialize_database
+
+
 # ── Courses ────────────────────────────────────────────────────────────────
 def add_course(course_name: str) -> int:
 	clean_name = (course_name or "").strip()
@@ -121,20 +126,22 @@ def get_courses() -> list[tuple]:
 	return [tuple(row) for row in rows]
 
 
-def rename_course(course_id: int, new_name: str) -> None:
+def rename_course(course_id: int, new_name: str) -> bool:
 	clean_name = (new_name or "").strip()
 	if not clean_name:
 		raise ValueError("Course name cannot be empty.")
 	with _get_connection() as conn:
-		conn.execute(
+		cursor = conn.execute(
 			"UPDATE courses SET course_name = ? WHERE id = ?",
 			(clean_name, int(course_id)),
 		)
+		return cursor.rowcount > 0
 
 
-def delete_course(course_id: int) -> None:
+def delete_course(course_id: int) -> bool:
 	with _get_connection() as conn:
-		conn.execute("DELETE FROM courses WHERE id = ?", (int(course_id),))
+		cursor = conn.execute("DELETE FROM courses WHERE id = ?", (int(course_id),))
+		return cursor.rowcount > 0
 
 
 # ── Materials ──────────────────────────────────────────────────────────────
@@ -186,6 +193,20 @@ def get_material(material_id: int) -> tuple | None:
 	return tuple(row) if row else None
 
 
+def get_material_counts_by_course() -> dict[int, int]:
+	"""Return a mapping of course_id -> number of materials in that course."""
+	with _get_connection() as conn:
+		rows = conn.execute(
+			"""
+			SELECT course_id, COUNT(*) AS material_count
+			FROM materials
+			WHERE course_id IS NOT NULL
+			GROUP BY course_id
+			"""
+		).fetchall()
+	return {int(row["course_id"]): int(row["material_count"]) for row in rows}
+
+
 def get_quizzes(course_id: int | None = None) -> list[tuple]:
 	with _get_connection() as conn:
 		if course_id is None:
@@ -210,7 +231,7 @@ def update_material(
 	course_id: Any = _UNSET,
 	material_type: str | None = None,
 	file_path: str | None = None,
-) -> None:
+) -> bool:
 	updates: list[str] = []
 	params: list[Any] = []
 	if title is not None:
@@ -229,23 +250,26 @@ def update_material(
 		updates.append("file_path = ?")
 		params.append(str(file_path).strip())
 	if not updates:
-		return
+		return False
 	params.append(int(material_id))
 	with _get_connection() as conn:
-		conn.execute(f"UPDATE materials SET {', '.join(updates)} WHERE id = ?", params)
+		cursor = conn.execute(f"UPDATE materials SET {', '.join(updates)} WHERE id = ?", params)
+		return cursor.rowcount > 0
 
 
-def touch_material_opened(material_id: int) -> None:
+def touch_material_opened(material_id: int) -> bool:
 	with _get_connection() as conn:
-		conn.execute(
+		cursor = conn.execute(
 			"UPDATE materials SET last_opened_at = ? WHERE id = ?",
 			(_utc_now_iso(), int(material_id)),
 		)
+		return cursor.rowcount > 0
 
 
-def delete_material(material_id: int) -> None:
+def delete_material(material_id: int) -> bool:
 	with _get_connection() as conn:
-		conn.execute("DELETE FROM materials WHERE id = ?", (int(material_id),))
+		cursor = conn.execute("DELETE FROM materials WHERE id = ?", (int(material_id),))
+		return cursor.rowcount > 0
 
 
 # ── Material reading progress ──────────────────────────────────────────────
@@ -269,7 +293,7 @@ def update_material_progress(
 	last_page: int | None = None,
 	last_mode: str | None = None,
 	last_section_id: str | None = None,
-) -> None:
+) -> bool:
 	updates: list[str] = []
 	params: list[Any] = []
 	if last_page is not None:
@@ -282,10 +306,11 @@ def update_material_progress(
 		updates.append("last_section_id = ?")
 		params.append(str(last_section_id))
 	if not updates:
-		return
+		return False
 	params.append(int(material_id))
 	with _get_connection() as conn:
-		conn.execute(f"UPDATE materials SET {', '.join(updates)} WHERE id = ?", params)
+		cursor = conn.execute(f"UPDATE materials SET {', '.join(updates)} WHERE id = ?", params)
+		return cursor.rowcount > 0
 
 
 # ── Flashcard SRS state ────────────────────────────────────────────────────
@@ -300,19 +325,30 @@ def get_card_srs_map(material_id: int) -> dict[str, dict[str, Any]]:
 			""",
 			(int(material_id),),
 		).fetchall()
-	return {row["card_id"]: dict(row) for row in rows}
+	result: dict[str, dict[str, Any]] = {}
+	for row in rows:
+		item = dict(row)
+		raw_state = item.get("state_json") or "{}"
+		try:
+			parsed = json.loads(raw_state) if isinstance(raw_state, str) else {}
+		except (ValueError, TypeError):
+			parsed = {}
+		item["state"] = parsed if isinstance(parsed, dict) else {}
+		result[row["card_id"]] = item
+	return result
 
 
 def upsert_card_srs(
 	material_id: int,
 	card_id: str,
-	state_json: str,
+	state_json: dict[str, Any] | str,
 	due_at: str | None = None,
-	mastery: str = "new",
+	mastery: str = "New",
 	reps: int = 0,
 	lapses: int = 0,
 	last_reviewed_at: str | None = None,
 ) -> None:
+	serialized_state = state_json if isinstance(state_json, str) else json.dumps(state_json)
 	with _get_connection() as conn:
 		conn.execute(
 			"""
@@ -332,9 +368,9 @@ def upsert_card_srs(
 			(
 				int(material_id),
 				str(card_id),
-				str(state_json),
+				serialized_state,
 				due_at,
-				str(mastery or "new"),
+				str(mastery or "New"),
 				int(reps),
 				int(lapses),
 				last_reviewed_at,
@@ -342,18 +378,19 @@ def upsert_card_srs(
 		)
 
 
-def reset_card_srs(material_id: int, card_id: str | None = None) -> None:
+def reset_card_srs(material_id: int, card_id: str | None = None) -> int:
 	with _get_connection() as conn:
 		if card_id is None:
-			conn.execute(
+			cursor = conn.execute(
 				"DELETE FROM card_srs_state WHERE material_id = ?",
 				(int(material_id),),
 			)
 		else:
-			conn.execute(
+			cursor = conn.execute(
 				"DELETE FROM card_srs_state WHERE material_id = ? AND card_id = ?",
 				(int(material_id), str(card_id)),
 			)
+		return cursor.rowcount
 
 
 # ── Study / Pomodoro sessions ──────────────────────────────────────────────
