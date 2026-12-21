@@ -99,6 +99,24 @@ def initialize_database() -> None:
 		conn.execute("CREATE INDEX IF NOT EXISTS idx_materials_type ON materials(material_type)")
 		conn.execute("CREATE INDEX IF NOT EXISTS idx_card_srs_due ON card_srs_state(material_id, due_at)")
 		conn.execute("CREATE INDEX IF NOT EXISTS idx_study_sessions_completed ON study_sessions(completed_at)")
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS blurt_attempts (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				material_id INTEGER NOT NULL,
+				section_id TEXT NOT NULL,
+				blurt_text TEXT NOT NULL,
+				input_mode TEXT DEFAULT 'typed',
+				missing_terms_json TEXT DEFAULT '[]',
+				matched_count INTEGER DEFAULT 0,
+				missing_count INTEGER DEFAULT 0,
+				created_at TEXT NOT NULL,
+				FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+			)
+		""")
+		conn.execute(
+			"CREATE INDEX IF NOT EXISTS idx_blurt_material_section "
+			"ON blurt_attempts(material_id, section_id, created_at)"
+		)
 
 
 # Alias kept for any script or test still calling init_db()
@@ -461,3 +479,82 @@ def get_study_session_stats(material_id: int | None = None) -> dict[str, int]:
 		"today_sessions": today_sessions,
 		"today_minutes": today_minutes,
 	}
+# ── Blurting attempts ──────────────────────────────────────────────────────
+def log_blurt_attempt(
+	material_id: int,
+	section_id: str,
+	blurt_text: str,
+	input_mode: str = "typed",
+	missing_terms: list[str] | None = None,
+	matched_count: int = 0,
+	missing_count: int = 0,
+	created_at: str | None = None,
+) -> int:
+	ts = created_at or _utc_now_iso()
+	with _get_connection() as conn:
+		cursor = conn.execute(
+			"""
+			INSERT INTO blurt_attempts (
+				material_id, section_id, blurt_text, input_mode,
+				missing_terms_json, matched_count, missing_count, created_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			""",
+			(
+				int(material_id),
+				str(section_id),
+				str(blurt_text or ""),
+				str(input_mode or "typed"),
+				json.dumps(list(missing_terms or [])),
+				max(0, int(matched_count)),
+				max(0, int(missing_count)),
+				ts,
+			),
+		)
+		return int(cursor.lastrowid)
+
+
+def get_blurt_attempts(
+	material_id: int,
+	section_id: str | None = None,
+	limit: int = 15,
+) -> list[dict[str, Any]]:
+	with _get_connection() as conn:
+		if section_id is None:
+			rows = conn.execute(
+				"""
+				SELECT * FROM blurt_attempts
+				WHERE material_id = ?
+				ORDER BY created_at DESC, id DESC
+				LIMIT ?
+				""",
+				(int(material_id), max(1, int(limit))),
+			).fetchall()
+		else:
+			rows = conn.execute(
+				"""
+				SELECT * FROM blurt_attempts
+				WHERE material_id = ? AND section_id = ?
+				ORDER BY created_at DESC, id DESC
+				LIMIT ?
+				""",
+				(int(material_id), str(section_id), max(1, int(limit))),
+			).fetchall()
+
+	results: list[dict[str, Any]] = []
+	for row in rows:
+		item = dict(row)
+		raw = item.get("missing_terms_json") or "[]"
+		try:
+			parsed = json.loads(raw) if isinstance(raw, str) else []
+		except (ValueError, TypeError):
+			parsed = []
+		item["missing_terms"] = parsed if isinstance(parsed, list) else []
+		results.append(item)
+	return results
+
+
+def delete_blurt_attempt(attempt_id: int) -> bool:
+	with _get_connection() as conn:
+		cursor = conn.execute("DELETE FROM blurt_attempts WHERE id = ?", (int(attempt_id),))
+		return cursor.rowcount > 0

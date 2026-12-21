@@ -40,3 +40,4 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+assets/models/whisper/

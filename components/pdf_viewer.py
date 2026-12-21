@@ -41,6 +41,24 @@ from file_handler import (
 	save_reviewer,
 	unique_file_path,
 )
+from components.study_modes import (
+	BlurtController,
+	ClozeController,
+	CornellController,
+	FlashcardsController,
+	PomodoroController,
+	open_pdf_export_dialog,
+)
+
+_MODE_META = [
+	("page", "Document / PDF", ft.Icons.PICTURE_AS_PDF),
+	("study", "Study Notes", ft.Icons.AUTO_STORIES),
+	("cloze", "Cloze Recall", ft.Icons.PSYCHOLOGY_OUTLINED),
+	("cornell", "Cornell Notes", ft.Icons.VIEW_COLUMN_OUTLINED),
+	("cards", "Flashcards", ft.Icons.STYLE_OUTLINED),
+	("blurt", "Blurting", ft.Icons.RECORD_VOICE_OVER_OUTLINED),
+]
+_VALID_MODES = {mode_id for mode_id, _, _ in _MODE_META}
 
 
 def empty_document(file_path: str = "", preferred_mode: str = "study") -> ParsedDocument:
@@ -264,16 +282,10 @@ def build_view(
 		return max(1, len(document.sections))
 
 	def _resolve_initial_mode() -> str:
-		for candidate in (
-			initial_mode,
-			saved_progress.get("last_mode"),
-			document.preferred_mode if loaded_existing else None,
-		):
-			if candidate in SUPPORTED_REVIEW_MODES:
-				if candidate == "page" and not pdf_available:
-					continue
-				return candidate
-		if pdf_available and loaded_existing:
+		if initial_mode in _VALID_MODES:
+			if initial_mode != "page" or pdf_available:
+				return initial_mode
+		if pdf_available:
 			return "page"
 		return "study"
 
@@ -311,6 +323,7 @@ def build_view(
 	cloze_ctrl = ClozeController()
 	cornell_ctrl = CornellController()
 	cards_ctrl = FlashcardsController(page, material_id)
+	blurt_ctrl = BlurtController(page, material_id)
 
 	# Preserve & restore page-level handlers cleanly
 	prev_on_resize = page.on_resize
@@ -339,7 +352,7 @@ def build_view(
 	search_count_label = ft.Text("", color=t.MUTED, size=12)
 	search_bar = ft.Container(visible=False)
 
-	mode_bar = ft.Row(spacing=4)
+	
 	header_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 	sub_toolbar = ft.Container(
 		padding=ft.Padding.symmetric(horizontal=14, vertical=8),
@@ -520,6 +533,7 @@ def build_view(
 		is_closed[0] = True
 		render_token[0] += 1
 		pomodoro.dispose()
+		blurt_ctrl.dispose()
 		persist_progress()
 		page.on_resize = prev_on_resize
 		page.on_keyboard_event = prev_on_keyboard
@@ -981,6 +995,8 @@ def build_view(
 			set_status(render_hint if source_pdf else "No backing PDF file is linked to this reviewer.")
 			page.update()
 			return
+		if view_mode[0] == "blurt" and mode != "blurt":
+			blurt_ctrl.stop_if_recording()
 		view_mode[0] = mode
 		if mode != "study":
 			edit_mode[0] = False
@@ -996,11 +1012,16 @@ def build_view(
 			"cloze": "Cloze active recall: click blanks to reveal and grade yourself.",
 			"cornell": "Cornell 3-zone notes: add cues on the left and summarize at the bottom.",
 			"cards": "Flashcards (FSRS): click card or press Space to flip, then rate 1–4.",
+			"blurt": "Blurting: write or speak what you recall, then check missing terms from the material.",
 		}
 		set_status(mode_hints.get(mode, ""))
 		render_all()
 
 	def pin_default_mode(_=None):
+		if view_mode[0] not in SUPPORTED_REVIEW_MODES:
+			set_status(f"Add \"{view_mode[0]}\" to SUPPORTED_REVIEW_MODES in file_handler.py to pin it.")
+			page.update()
+			return
 		document.preferred_mode = view_mode[0]
 		set_dirty(True)
 		set_status(f"Set '{view_mode[0].title()}' as this reviewer's default mode (save to keep).")
@@ -1257,12 +1278,13 @@ def build_view(
 		else:
 			idx = document.sections.index(section) if section in document.sections else 0
 			current_page[0] = idx + 1
-		if line_id is not None and view_mode[0] in {"page", "cards"}:
+		if line_id is not None and view_mode[0] in {"page", "cards", "blurt"}:
 			view_mode[0] = "study"
 		persist_progress()
 		render_all()
 		if line_id is not None and view_mode[0] == "study":
 			_schedule_scroll(f"line-{line_id}")
+		
 
 	def jump_to_pdf_page(page_num: int, close_sheet: bool = False):
 		if close_sheet:
@@ -1504,16 +1526,41 @@ def build_view(
 		)
 
 	def render_header():
-		mode_chips: list[ft.Control] = []
-		if pdf_available:
-			mode_chips.append(_mode_chip("page", "Pages", ft.Icons.PICTURE_AS_PDF))
-		mode_chips.extend([
-			_mode_chip("study", "Study", ft.Icons.AUTO_STORIES),
-			_mode_chip("cloze", "Cloze", ft.Icons.PSYCHOLOGY_OUTLINED),
-			_mode_chip("cornell", "Cornell", ft.Icons.VIEW_COLUMN_OUTLINED),
-			_mode_chip("cards", "Cards", ft.Icons.STYLE_OUTLINED),
-		])
-		mode_bar.controls = mode_chips
+		available_modes = [
+			item for item in _MODE_META
+			if item[0] != "page" or pdf_available
+		]
+		cur_id, cur_label, cur_icon = next(
+			(item for item in available_modes if item[0] == view_mode[0]),
+			available_modes[0],
+		)
+		mode_menu = ft.PopupMenuButton(
+			tooltip="Switch study mode",
+			content=ft.Container(
+				content=ft.Row([
+					ft.Icon(cur_icon, size=15, color=t.PRIMARY),
+					ft.Text(
+						cur_label if not narrow[0] else cur_label.split()[0],
+						size=12,
+						weight=ft.FontWeight.W_600,
+						color=t.TEXT,
+					),
+					ft.Icon(ft.Icons.ARROW_DROP_DOWN, size=16, color=t.MUTED),
+				], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+				border_radius=10,
+				bgcolor=t.RAISED,
+				border=ft.Border.all(1, t.LINE),
+			),
+			items=[
+				ft.PopupMenuItem(
+					content=f"{'✓ ' if mode_id == cur_id else ''}{label}",
+					icon=icon_name,
+					on_click=lambda _, m=mode_id: set_view_mode(m),
+				)
+				for mode_id, label, icon_name in available_modes
+			],
+		)
 
 		controls: list[ft.Control] = []
 		if on_close:
@@ -1523,8 +1570,8 @@ def build_view(
 		else:
 			controls.append(ft.Text(document.title, size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True))
 		controls.append(unsaved_pill)
+		controls.append(mode_menu)
 		if not narrow[0]:
-			controls.append(ft.Container(content=mode_bar, padding=2, border_radius=10, bgcolor=t.RAISED, border=ft.Border.all(1, t.LINE)))
 			controls.append(ft.Container(expand=True))
 		controls.extend([
 			pomodoro.pill,
@@ -1552,20 +1599,6 @@ def build_view(
 		header_row.controls = controls
 		header_row.wrap = narrow[0]
 
-		search_bar.content = ft.Row([
-			ft.Icon(ft.Icons.SEARCH, size=18, color=t.MUTED),
-			search_field,
-			search_count_label,
-			t.icon_button(ft.Icons.KEYBOARD_ARROW_UP, "Previous match", lambda _: jump_to_match(search_index[0] - 1)),
-			t.icon_button(ft.Icons.KEYBOARD_ARROW_DOWN, "Next match", lambda _: jump_to_match(search_index[0] + 1)),
-			t.icon_button(ft.Icons.CLOSE, "Close search", lambda _: toggle_search(force_open=False)),
-		], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER)
-		search_bar.padding = ft.Padding.symmetric(horizontal=12, vertical=6)
-		search_bar.bgcolor = t.PANEL
-		search_bar.border_radius = 12
-		search_bar.border = ft.Border.all(1, t.LINE)
-		search_bar.visible = search_open[0]
-
 	def _pagination_controls() -> list[ft.Control]:
 		is_bm = current_page[0] in document.bookmarks
 		items: list[ft.Control] = [
@@ -1589,8 +1622,6 @@ def build_view(
 
 	def render_sub_toolbar():
 		items: list[ft.Control] = []
-		if narrow[0]:
-			items.append(ft.Row(mode_bar.controls, spacing=4, wrap=True))
 		is_default = document.preferred_mode == view_mode[0]
 		pin_btn = t.icon_button(
 			ft.Icons.PUSH_PIN if is_default else ft.Icons.PUSH_PIN_OUTLINED,
@@ -1622,7 +1653,7 @@ def build_view(
 				t.secondary_button("Annotate text", ft.Icons.EDIT_NOTE, lambda _: set_view_mode("study")),
 				pin_btn,
 			])
-		elif view_mode[0] in {"cloze", "cornell", "cards"}:
+		elif view_mode[0] in {"cloze", "cornell", "cards", "blurt"}:
 			if view_mode[0] != "cards":
 				items.extend([
 					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
@@ -1634,7 +1665,7 @@ def build_view(
 				ft.Icons.PALETTE_OUTLINED,
 				cycle_paper_theme,
 			))
-			if view_mode[0] in {"cloze", "cornell"} and document.is_paginated:
+			if view_mode[0] in {"cloze", "cornell", "blurt"} and document.is_paginated:
 				items.extend(_pagination_controls())
 			items.append(pin_btn)
 		else:
@@ -1961,6 +1992,19 @@ def build_view(
 				paper_cfg,
 				narrow[0],
 				on_dirty=lambda: set_dirty(True, update_now=True),
+				on_refresh=render_content_only,
+				on_status=lambda msg: set_status(msg, update_now=True),
+				content_width=content_width,
+			)
+		elif view_mode[0] == "blurt":
+			workspace_panel.content = content_area
+			active_secs = [sec for _, sec in _active_study_sections()]
+			content_area.controls = blurt_ctrl.build(
+				document,
+				active_secs,
+				paper_cfg,
+				font_size[0],
+				narrow[0],
 				on_refresh=render_content_only,
 				on_status=lambda msg: set_status(msg, update_now=True),
 				content_width=content_width,

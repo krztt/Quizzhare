@@ -29,6 +29,23 @@ from file_handler import (
 	sanitize_filename,
 	unique_file_path,
 )
+from components.comprehension_helpers import (
+	build_vocab_hint,
+	find_missing_terms,
+	find_term_spans,
+)
+from components.voice_input import OfflineVoiceRecorder, voice_availability
+from database import (
+	add_material,
+	delete_blurt_attempt,
+	get_blurt_attempts,
+	get_card_srs_map,
+	get_study_session_stats,
+	log_blurt_attempt,
+	log_study_session,
+	reset_card_srs,
+	upsert_card_srs,
+)
 
 _MASTERY_COLORS = {
 	"New": t.MUTED,
@@ -1398,4 +1415,605 @@ class FlashcardsController:
 			action_row = ft.Row(rating_btns, spacing=10, alignment=ft.MainAxisAlignment.CENTER, wrap=True)
 
 		controls.extend([progress_bar, flashcard_face, action_row])
+		return controls
+# ── Blurting Mode (Free Recall + Missing-Term Highlight + Offline Voice) ────
+class BlurtController:
+	def __init__(self, page: ft.Page, material_id: int | None):
+		self.page = page
+		self.material_id = material_id
+		self.scope_id: str | None = None  # None = active section(s), "__all__" = whole doc
+		self.draft_text = ""
+		self._used_voice = False
+		self._used_typing = False
+		self.language = "auto"  # "auto" (mixed EN/TL), "en", "tl"
+		self.revealed = False
+		self.show_cues = False
+		self.is_transcribing = False
+		self.voice_note = ""
+		self.source_label = "key terms"
+		self.missing_terms: list[str] = []
+		self.covered_terms: list[str] = []
+		self.manual_covered: set[str] = set()
+		self._disposed = False
+		self._recorder = OfflineVoiceRecorder()
+		self._draft_field: ft.TextField | None = None
+
+	def _current_input_mode(self) -> str:
+		if self._used_voice and self._used_typing:
+			return "mixed"
+		if self._used_voice:
+			return "voice"
+		return "typed"
+
+	def _resolve_scope(
+		self,
+		all_sections: list[DocumentSection],
+		active_sections: list[DocumentSection],
+	) -> tuple[list[DocumentSection], str, str]:
+		"""Return (target_sections, dropdown_value, db_section_id)."""
+		if not all_sections:
+			return [], "", ""
+		if len(all_sections) == 1:
+			sec = all_sections[0]
+			return [sec], sec.id, sec.id
+		if self.scope_id == "__all__":
+			return all_sections, "__all__", "__all__"
+		if self.scope_id:
+			match = next((s for s in all_sections if s.id == self.scope_id), None)
+			if match is not None:
+				return [match], match.id, match.id
+		fallback = active_sections[0] if active_sections else all_sections[0]
+		return [fallback], fallback.id, fallback.id
+
+	def stop_if_recording(self) -> None:
+		if self._recorder.is_recording:
+			self._recorder.cancel()
+		self.is_transcribing = False
+
+	def dispose(self) -> None:
+		self._disposed = True
+		self.stop_if_recording()
+
+	def _reset_session(self, clear_text: bool = False):
+		self.revealed = False
+		self.missing_terms = []
+		self.covered_terms = []
+		self.manual_covered.clear()
+		if clear_text:
+			self.draft_text = ""
+			self._used_voice = False
+			self._used_typing = False
+			self.voice_note = ""
+
+	def _highlight_missing_spans(self, line: str, active_missing: list[str], paper_cfg: dict) -> list[ft.TextSpan] | None:
+		spans = find_term_spans(line, active_missing)
+		if not spans:
+			return None
+		is_dark = paper_cfg["dark"]
+		hi_bg = t.HIGHLIGHT_PALETTE["pink"][1 if is_dark else 0]
+		text_color = paper_cfg["text"]
+		out: list[ft.TextSpan] = []
+		cursor = 0
+		for start, end in spans:
+			if start > cursor:
+				out.append(ft.TextSpan(
+					text=line[cursor:start],
+					style=ft.TextStyle(color=text_color),
+				))
+			out.append(ft.TextSpan(
+				text=line[start:end],
+				style=ft.TextStyle(
+					bgcolor=hi_bg,
+					color=text_color,
+					weight=ft.FontWeight.W_700,
+				),
+			))
+			cursor = end
+		if cursor < len(line):
+			out.append(ft.TextSpan(
+				text=line[cursor:],
+				style=ft.TextStyle(color=text_color),
+			))
+		return out
+
+	def _open_history_dialog(self, all_sections: list[DocumentSection], on_refresh):
+		if self.material_id is None:
+			self.page.show_dialog(t.dialog_shell(
+				"Past blurts",
+				ft.Text("Save this reviewer inside a course to keep local blurt history.", color=t.MUTED, width=360),
+				[t.primary_button("OK", ft.Icons.CHECK, lambda _: self.page.pop_dialog())],
+			))
+			return
+
+		sec_names = {s.id: s.heading for s in all_sections}
+		attempts = get_blurt_attempts(self.material_id, limit=20)
+		if not attempts:
+			self.page.show_dialog(t.dialog_shell(
+				"Past blurts",
+				ft.Text("No blurts saved for this reviewer yet.", color=t.MUTED, width=340),
+				[t.primary_button("Close", ft.Icons.CLOSE, lambda _: self.page.pop_dialog())],
+			))
+			return
+
+		def remove_attempt(attempt_id: int):
+			delete_blurt_attempt(attempt_id)
+			self.page.pop_dialog()
+			self._open_history_dialog(all_sections, on_refresh)
+
+		rows = []
+		for att in attempts:
+			label = "All sections" if att["section_id"] == "__all__" else sec_names.get(att["section_id"], "Section")
+			missed = att.get("missing_terms") or []
+			missed_preview = ", ".join(m[:28] for m in missed[:4])
+			if len(missed) > 4:
+				missed_preview += f" (+{len(missed) - 4} more)"
+			ts_short = str(att.get("created_at", ""))[:16].replace("T", " ")
+			rows.append(ft.Container(
+				content=ft.Column([
+					ft.Row([
+						ft.Text(label, size=12, weight=ft.FontWeight.W_700, color=t.TEXT),
+						t.pill(att.get("input_mode", "typed"), t.PRIMARY),
+						ft.Text(ts_short, size=11, color=t.MUTED),
+						t.icon_button(ft.Icons.DELETE_OUTLINE, "Delete", lambda _, aid=att["id"]: remove_attempt(aid), color=t.DANGER),
+					], spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+					ft.Text(
+						(att.get("blurt_text") or "")[:180],
+						size=12,
+						color=t.TEXT,
+						max_lines=3,
+						overflow=ft.TextOverflow.ELLIPSIS,
+					),
+					ft.Text(
+						f"Missing: {missed_preview}" if missed else "No missing key terms",
+						size=11,
+						color=t.DANGER if missed else t.SUCCESS,
+					),
+				], spacing=4),
+				padding=10,
+				border_radius=10,
+				bgcolor=t.RAISED,
+				border=ft.Border.all(1, t.LINE),
+			))
+
+		self.page.show_dialog(t.dialog_shell(
+			f"Past blurts ({len(attempts)})",
+			ft.Container(
+				content=ft.Column(rows, spacing=8, scroll=ft.ScrollMode.AUTO),
+				width=480,
+				height=380,
+			),
+			[t.ghost_button("Close", on_click=lambda _: self.page.pop_dialog())],
+		))
+
+	def build(
+		self,
+		document: ParsedDocument,
+		active_sections: list[DocumentSection],
+		paper_cfg: dict,
+		font_size: int,
+		narrow: bool,
+		on_refresh,
+		on_status,
+		content_width: int = 1020,
+	) -> list[ft.Control]:
+		all_sections = document.sections
+		card_width = min(880, max(280, content_width))
+		pad_x = 16 if narrow else 24
+		inner_width = max(220, card_width - pad_x * 2)
+		if not all_sections:
+			return [t.empty_state(ft.Icons.RECORD_VOICE_OVER_OUTLINED, "No content to blurt", "Add notes in Study mode first.")]
+
+		is_dark = paper_cfg["dark"]
+		primary_fg = t.PRIMARY if is_dark else "#2B46A8"
+		success_fg = t.SUCCESS if is_dark else "#136F50"
+		danger_fg = t.DANGER if is_dark else "#B4233C"
+		warn_fg = t.WARN if is_dark else "#8A5A00"
+
+		def _paper_ghost_btn(label: str, icon, on_click, disabled: bool = False) -> ft.TextButton:
+			return ft.TextButton(
+				label,
+				icon=icon,
+				on_click=on_click,
+				disabled=disabled,
+				style=ft.ButtonStyle(
+					color=paper_cfg["muted"],
+					shape=ft.RoundedRectangleBorder(radius=10),
+					padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+				),
+			)
+
+		target_sections, dd_val, db_section_id = self._resolve_scope(all_sections, active_sections)
+		preview_result = find_missing_terms("", target_sections)
+		target_terms = preview_result["targets"]
+		self.source_label = preview_result["source_label"]
+
+		voice_ready, voice_hint = voice_availability()
+		recording = self._recorder.is_recording
+
+		# ── Toolbar ────────────────────────────────────────────────────────
+		scope_options = [ft.dropdown.Option(s.id, s.heading[:42]) for s in all_sections]
+		if len(all_sections) > 1:
+			scope_options.append(ft.dropdown.Option("__all__", "All sections"))
+
+		def on_scope_select(e):
+			self.stop_if_recording()
+			self.scope_id = e.control.value
+			self._reset_session(clear_text=False)
+			on_refresh()
+
+		scope_dd = ft.Dropdown(
+			value=dd_val,
+			options=scope_options,
+			width=260 if not narrow else max(180, card_width - 110),
+			dense=True,
+			filled=True,
+			bgcolor=t.RAISED,
+			border_color=t.LINE,
+			focused_border_color=t.PRIMARY,
+			border_radius=10,
+			on_select=on_scope_select,
+		)
+
+		toolbar = ft.Container(
+			content=ft.Row([
+				ft.Icon(ft.Icons.RECORD_VOICE_OVER_OUTLINED, size=18, color=t.PRIMARY),
+				ft.Text("Blurting", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+				ft.Row([
+					ft.Text("Scope:", size=12, color=t.MUTED),
+					scope_dd,
+				], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				t.pill(f"{len(target_terms)} {self.source_label}", t.MUTED),
+				t.ghost_button(
+					"Past blurts",
+					ft.Icons.HISTORY,
+					lambda _: self._open_history_dialog(all_sections, on_refresh),
+				),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+			bgcolor=t.PANEL,
+			border_radius=12,
+			border=ft.Border.all(1, t.LINE),
+			width=card_width,
+		)
+
+		# ── Voice handlers ─────────────────────────────────────────────────
+		def start_or_stop_voice(_):
+			if self.is_transcribing:
+				return
+			if not self._recorder.is_recording:
+				ok, msg = self._recorder.start()
+				self.voice_note = msg
+				on_status(msg)
+				on_refresh()
+				return
+
+			self.is_transcribing = True
+			self.voice_note = "Transcribing offline (audio is discarded immediately)..."
+			prompt_hint = build_vocab_hint(target_terms)
+			chosen_lang = self.language
+			on_status(self.voice_note)
+			on_refresh()
+
+			async def _transcribe_worker():
+				try:
+					text, detected = await asyncio.to_thread(
+						self._recorder.stop_and_transcribe,
+						prompt_hint,
+						chosen_lang,
+					)
+				except Exception as error:
+					if self._disposed:
+						return
+					self.is_transcribing = False
+					self.voice_note = f"Transcription failed: {error}"
+					on_status(self.voice_note)
+					on_refresh()
+					return
+
+				if self._disposed:
+					return
+				self.is_transcribing = False
+				if not text:
+					self.voice_note = "No speech detected (audio discarded)."
+				else:
+					sep = "\n" if self.draft_text.strip() else ""
+					self.draft_text = f"{self.draft_text.rstrip()}{sep}{text}"
+					self._used_voice = True
+					lang_tag = f" ({detected})" if detected else ""
+					self.voice_note = f"Added transcript{lang_tag}. Edit anything before checking — audio discarded."
+				on_status(self.voice_note)
+				on_refresh()
+
+			self.page.run_task(_transcribe_worker)
+
+		def cancel_voice(_):
+			self._recorder.cancel()
+			self.voice_note = "Recording cancelled and discarded."
+			on_status(self.voice_note)
+			on_refresh()
+
+		lang_dd = ft.Dropdown(
+			value=self.language,
+			options=[
+				ft.dropdown.Option("auto", "Auto (Mixed)"),
+				ft.dropdown.Option("en", "English"),
+				ft.dropdown.Option("tl", "Tagalog"),
+			],
+			width=180,
+			dense=True,
+			filled=True,
+			bgcolor=t.RAISED,
+			border_color=t.LINE,
+			focused_border_color=t.PRIMARY,
+			border_radius=10,
+			on_select=lambda e: setattr(self, "language", e.control.value or "auto"),
+		)
+
+		voice_controls: list[ft.Control] = []
+		if recording:
+			voice_controls.extend([
+				t.danger_button("Stop & transcribe", ft.Icons.STOP, start_or_stop_voice),
+				t.ghost_button("Discard", ft.Icons.DELETE_OUTLINE, cancel_voice),
+				ft.Row([
+					ft.Icon(ft.Icons.FIBER_MANUAL_RECORD, size=14, color=t.DANGER),
+					ft.Text("Listening offline...", size=12, color=t.DANGER, weight=ft.FontWeight.W_600),
+				], spacing=4, tight=True),
+			])
+		elif self.is_transcribing:
+			voice_controls.append(ft.Row([
+				ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
+				ft.Text("Transcribing locally...", size=12, color=t.MUTED),
+			], spacing=8, tight=True))
+		else:
+			voice_controls.append(
+				t.secondary_button(
+					"Record voice",
+					ft.Icons.MIC_NONE,
+					start_or_stop_voice,
+					disabled=not voice_ready,
+				)
+			)
+			if voice_ready:
+				voice_controls.append(ft.Row([
+					ft.Text("Speech:", size=12, color=t.MUTED),
+					lang_dd,
+				], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+		voice_caption = self.voice_note or voice_hint
+		caption_is_error = voice_caption.startswith(("Transcription failed", "Could not", "Offline mic", "Offline STT"))
+		voice_bar = ft.Container(
+			content=ft.Column([
+				ft.Row(voice_controls, spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Text(
+					voice_caption,
+					size=11,
+					color=t.DANGER if caption_is_error else t.MUTED,
+				),
+			], spacing=6),
+			width=inner_width,
+			padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+			border_radius=10,
+			bgcolor=t.PANEL,
+			border=ft.Border.all(1, t.LINE),
+		)
+
+		# ── Recall scratchpad card ─────────────────────────────────────────
+		headings_str = " • ".join(s.heading for s in target_sections[:3])
+		if len(target_sections) > 3:
+			headings_str += f" (+{len(target_sections) - 3} more)"
+
+		all_cues: list[str] = []
+		for sec in target_sections:
+			all_cues.extend(q.strip() for q in sec.cue_questions if q.strip())
+
+		def on_draft_change(e):
+			self.draft_text = e.control.value or ""
+			self._used_typing = True
+
+		draft_field = ft.TextField(
+			label="Write or speak everything you remember",
+			hint_text="Type freely from memory (mixed English/Tagalog is fine), record offline voice, or press Win+H...",
+			value=self.draft_text,
+			width=inner_width,
+			multiline=True,
+			min_lines=7,
+			max_lines=16,
+			filled=True,
+			bgcolor=paper_cfg["note_bg"],
+			color=paper_cfg["text"],
+			border_color=paper_cfg["border"],
+			focused_border_color=primary_fg,
+			label_style=ft.TextStyle(color=paper_cfg["muted"]),
+			on_change=on_draft_change,
+		)
+		self._draft_field = draft_field
+
+		def check_missing(_):
+			if recording:
+				on_status("Stop recording first so your speech can be transcribed.")
+				return
+			result = find_missing_terms(self.draft_text, target_sections)
+			self.missing_terms = result["missing"]
+			self.covered_terms = result["covered"]
+			self.source_label = result["source_label"]
+			self.manual_covered.clear()
+			self.revealed = True
+
+			if self.material_id is not None and self.draft_text.strip():
+				try:
+					log_blurt_attempt(
+						self.material_id,
+						db_section_id,
+						self.draft_text,
+						input_mode=self._current_input_mode(),
+						missing_terms=self.missing_terms,
+						matched_count=len(self.covered_terms),
+						missing_count=len(self.missing_terms),
+					)
+				except Exception:
+					pass
+
+			if not self.missing_terms:
+				on_status("Everything tracked in this material appeared in your blurt.")
+			else:
+				on_status(f"Highlighted {len(self.missing_terms)} missing term(s) from the material.")
+			on_refresh()
+
+		card_items: list[ft.Control] = [
+			ft.Row([
+				ft.Text(headings_str, size=font_size + 3, weight=ft.FontWeight.W_700, color=paper_cfg["text"]),
+				t.pill(
+					"Material hidden" if not self.revealed else "Comparing",
+					primary_fg if not self.revealed else warn_fg,
+				),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+		]
+
+		if all_cues:
+			card_items.append(_paper_ghost_btn(
+				"Hide cue hints" if self.show_cues else f"Peek cue questions ({len(all_cues)})",
+				ft.Icons.LIGHTBULB_OUTLINE,
+				lambda _: (setattr(self, "show_cues", not self.show_cues), on_refresh()),
+			))
+			if self.show_cues:
+				card_items.append(ft.Container(
+					content=ft.Column(
+						[ft.Text(f"• {q}", size=12, color=paper_cfg["text"]) for q in all_cues[:8]],
+						spacing=4,
+					),
+					width=inner_width,
+					padding=10,
+					border_radius=8,
+					bgcolor=t.alpha(primary_fg, 0.08 if not is_dark else 0.16),
+					border=ft.Border.all(1, paper_cfg["border"]),
+				))
+
+		card_items.extend([
+			voice_bar,
+			draft_field,
+			ft.Row([
+				t.primary_button("Check missing terms", ft.Icons.FIND_IN_PAGE_OUTLINED, check_missing, disabled=self.is_transcribing),
+				_paper_ghost_btn("Clear", ft.Icons.CLEAR, lambda _: (self._reset_session(clear_text=True), on_refresh()), disabled=recording or self.is_transcribing),
+			], spacing=8, wrap=True),
+		])
+
+		blurt_card = ft.Container(
+			content=ft.Column(card_items, spacing=10),
+			width=card_width,
+			padding=ft.Padding.symmetric(horizontal=pad_x, vertical=16 if narrow else 22),
+			bgcolor=paper_cfg["bg"],
+			border_radius=14,
+			border=ft.Border.all(1, paper_cfg["border"]),
+		)
+
+		controls: list[ft.Control] = [toolbar, blurt_card]
+
+		# ── Missing-terms diff + highlighted material ──────────────────────
+		if not self.revealed:
+			return controls
+
+		active_missing = [m for m in self.missing_terms if m.casefold() not in self.manual_covered]
+		all_covered = list(self.covered_terms) + [m for m in self.missing_terms if m.casefold() in self.manual_covered]
+
+		def toggle_manual_covered(term: str):
+			key = term.casefold()
+			if key in self.manual_covered:
+				self.manual_covered.discard(key)
+			else:
+				self.manual_covered.add(key)
+			on_refresh()
+
+		diff_items: list[ft.Control] = [
+			ft.Row([
+				ft.Text(
+					f"Missing from your blurt ({len(active_missing)})" if active_missing else "No missing terms left",
+					size=15,
+					weight=ft.FontWeight.W_700,
+					color=danger_fg if active_missing else success_fg,
+				),
+				_paper_ghost_btn(
+					"Hide material & retry",
+					ft.Icons.VISIBILITY_OFF_OUTLINED,
+					lambda _: (setattr(self, "revealed", False), on_refresh()),
+				),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+		]
+
+		if active_missing:
+			diff_items.append(ft.Text(
+				"Tap a chip to clear it if you paraphrased it or dictation misheard it.",
+				size=11,
+				color=paper_cfg["muted"],
+			))
+			diff_items.append(ft.Row([
+				ft.Container(
+					content=ft.Text(
+						term if len(term) <= 68 else f"{term[:65]}...",
+						size=12,
+						weight=ft.FontWeight.W_600,
+						color=danger_fg,
+					),
+					tooltip=f"{term} — tap to mark as recalled",
+					padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+					border_radius=16,
+					bgcolor=t.alpha(danger_fg, 0.12),
+					border=ft.Border.all(1, danger_fg),
+					ink=True,
+					on_click=lambda _, tm=term: toggle_manual_covered(tm),
+				)
+				for term in active_missing
+			], spacing=6, run_spacing=6, wrap=True))
+
+		if all_covered:
+			diff_items.append(ft.Text(f"Already mentioned ({len(all_covered)})", size=12, weight=ft.FontWeight.W_600, color=success_fg))
+			diff_items.append(ft.Row([
+				ft.Container(
+					content=ft.Text(
+						term if len(term) <= 60 else f"{term[:57]}...",
+						size=11,
+						color=success_fg,
+					),
+					tooltip=term + (" (tap to restore highlight)" if term.casefold() in self.manual_covered else ""),
+					padding=ft.Padding.symmetric(horizontal=9, vertical=4),
+					border_radius=14,
+					bgcolor=t.alpha(success_fg, 0.12),
+					border=ft.Border.all(1, success_fg if term.casefold() in self.manual_covered else t.alpha(success_fg, 0.4)),
+					ink=term.casefold() in self.manual_covered,
+					on_click=(lambda _, tm=term: toggle_manual_covered(tm)) if term.casefold() in self.manual_covered else None,
+				)
+				for term in all_covered
+			], spacing=6, run_spacing=6, wrap=True))
+
+		diff_items.append(ft.Divider(color=paper_cfg["border"], height=12))
+		diff_items.append(ft.Text(
+			"Source material (missing terms highlighted)",
+			size=12,
+			weight=ft.FontWeight.W_700,
+			color=paper_cfg["muted"],
+		))
+
+		for sec in target_sections:
+			if len(target_sections) > 1 or sec.heading not in {"Document", "Content"}:
+				diff_items.append(ft.Text(sec.heading, size=font_size + 2, weight=ft.FontWeight.W_700, color=paper_cfg["text"]))
+			for line in sec.content:
+				if not line.strip():
+					continue
+				spans = self._highlight_missing_spans(line, active_missing, paper_cfg)
+				diff_items.append(ft.Text(
+					value=line if spans is None else "",
+					spans=spans,
+					selectable=True,
+					size=font_size,
+					color=paper_cfg["text"],
+					style=ft.TextStyle(height=1.55, color=paper_cfg["text"]),
+				))
+
+		controls.append(ft.Container(
+			content=ft.Column(diff_items, spacing=10),
+			width=card_width,
+			padding=ft.Padding.symmetric(horizontal=pad_x, vertical=16 if narrow else 22),
+			bgcolor=paper_cfg["bg"],
+			border_radius=14,
+			border=ft.Border.all(1, paper_cfg["border"]),
+		))
 		return controls
