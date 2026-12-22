@@ -1,8 +1,6 @@
 import os
 from pathlib import Path
-import tempfile
 import threading
-import wave
 
 SAMPLE_RATE = 16000
 CHANNELS = 1

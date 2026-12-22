@@ -470,7 +470,7 @@ def open_new_reviewer_dialog(
 		*template_cards,
 		err_text,
 	]
-	dialog_w = min(480, max(260, int((page.width or 1000) - 64)))
+	dialog_w = t.dialog_content_width(page, 480)
 
 	page.show_dialog(t.dialog_shell(
 		"New Reviewer",
@@ -598,7 +598,7 @@ def _open_add_question_dialog(page: ft.Page, file_path: str, on_added):
 		"Add question",
 		ft.Container(
 			content=ft.Column([q_type, q_prompt, q_answer, opts_col, err], spacing=8, scroll=ft.ScrollMode.AUTO, tight=True),
-			width=min(420, max(260, int((page.width or 1000) - 64))),
+			width=t.dialog_content_width(page, 420),
 			height=min(400, int((page.height or 720) * 0.7)),
 		),
 		[
@@ -962,7 +962,7 @@ def main(page: ft.Page):
 		name_field.on_submit = save_course
 		page.show_dialog(t.dialog_shell(
 			"New Course",
-			ft.Container(content=ft.Column([name_field, err], spacing=8, tight=True), width=min(380, max(240, int((page.width or 1000) - 64)))),
+			ft.Container(content=ft.Column([name_field, err], spacing=8, tight=True), width=t.dialog_content_width(page, 380)),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.primary_button("Create course", ft.Icons.ADD, save_course),
@@ -1098,7 +1098,7 @@ def main(page: ft.Page):
 			"New Quiz",
 			ft.Container(
 				content=ft.Column([title_field, course_dd, first_q, first_a, err], spacing=10, tight=True),
-				width=min(420, max(260, int((page.width or 1000) - 64))),
+				width=t.dialog_content_width(page, 420),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -1203,7 +1203,7 @@ def main(page: ft.Page):
 					copy_cb,
 					err,
 				], spacing=10, tight=True),
-				width=min(480, max(260, int((page.width or 1000) - 64))),
+				width=t.dialog_content_width(page, 480),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),

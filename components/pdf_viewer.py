@@ -7,8 +7,10 @@ import flet as ft
 
 import theme as t
 from components.study_modes import (
+	BlurtController,
 	ClozeController,
 	CornellController,
+	FeynmanController,
 	FlashcardsController,
 	PomodoroController,
 	open_pdf_export_dialog,
@@ -40,15 +42,6 @@ from file_handler import (
 	save_quiz,
 	save_reviewer,
 	unique_file_path,
-)
-from components.study_modes import (
-	BlurtController,
-	ClozeController,
-	CornellController,
-	FeynmanController,
-	FlashcardsController,
-	PomodoroController,
-	open_pdf_export_dialog,
 )
 
 _MODE_META = [
@@ -1524,20 +1517,6 @@ def build_view(
 		page.update()
 
 	# ── Header & Sub-toolbar builders ──────────────────────────────────────
-	def _mode_chip(mode_id: str, label: str, icon_name) -> ft.Container:
-		active = view_mode[0] == mode_id
-		return ft.Container(
-			content=ft.Row([
-				ft.Icon(icon_name, size=14, color=t.TEXT if active else t.MUTED),
-				ft.Text(label, size=12, weight=ft.FontWeight.W_600, color=t.TEXT if active else t.MUTED),
-			], spacing=4),
-			padding=ft.Padding.symmetric(horizontal=9, vertical=6),
-			border_radius=8,
-			bgcolor=t.PRIMARY_SOFT if active else None,
-			ink=True,
-			on_click=lambda _, m=mode_id: set_view_mode(m),
-		)
-
 	def render_header():
 		available_modes = [
 			item for item in _MODE_META

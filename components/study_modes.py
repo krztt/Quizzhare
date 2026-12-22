@@ -14,8 +14,11 @@ from components.pdf_maker import (
 )
 from database import (
 	add_material,
+	delete_blurt_attempt,
+	get_blurt_attempts,
 	get_card_srs_map,
 	get_study_session_stats,
+	log_blurt_attempt,
 	log_study_session,
 	reset_card_srs,
 	upsert_card_srs,
@@ -37,17 +40,6 @@ from components.comprehension_helpers import (
 	find_term_spans,
 )
 from components.voice_input import OfflineVoiceRecorder, voice_availability
-from database import (
-	add_material,
-	delete_blurt_attempt,
-	get_blurt_attempts,
-	get_card_srs_map,
-	get_study_session_stats,
-	log_blurt_attempt,
-	log_study_session,
-	reset_card_srs,
-	upsert_card_srs,
-)
 
 _MASTERY_COLORS = {
 	"New": t.MUTED,
@@ -739,7 +731,7 @@ class ClozeController:
 					icon_color=paper_cfg["muted"],
 					on_click=lambda _, eid=entry.id: (self.revealed_ids.discard(eid), on_refresh()),
 				),
-			], spacing=4, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			], spacing=4, run_spacing=4, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			padding=ft.Padding.only(left=8, right=2, top=2, bottom=2),
 			border_radius=8,
 			bgcolor=t.alpha(accent, 0.14),
@@ -1376,7 +1368,7 @@ class FlashcardsController:
 							if not self.show_back
 							else []
 						),
-					], horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER, spacing=14),
+					], horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER, spacing=14, scroll=ft.ScrollMode.AUTO),
 					height=210,
 					alignment=ft.Alignment(0, 0),
 					padding=12,

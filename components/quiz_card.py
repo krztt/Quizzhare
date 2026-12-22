@@ -7,7 +7,7 @@ from file_handler import parse_quiz
 
 
 def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
-	narrow = (page.width or 1000) < 720
+	narrow = [(page.width or 1000) < 720]
 	header_controls = []
 	if on_close:
 		header_controls.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", on_close, color=t.TEXT))
@@ -40,6 +40,19 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 	progress = ft.ProgressBar(value=0, color=t.PRIMARY, bgcolor=t.RAISED, bar_height=6, border_radius=3)
 	step_label = ft.Text("", size=13, color=t.MUTED)
 	body = ft.Column(spacing=16)
+	screen = ["question"]
+	question_text = [None]
+	question_surface = [None]
+	results_surface = [None]
+
+	def apply_narrow():
+		if screen[0] == "results" and results_surface[0] is not None:
+			results_surface[0].padding = 20 if narrow[0] else 32
+		elif question_surface[0] is not None:
+			question_surface[0].padding = 16 if narrow[0] else 24
+			if question_text[0] is not None:
+				question_text[0].size = 19 if narrow[0] else 22
+		page.update()
 
 	# ── Option tiles (multiple choice) ─────────────────────────────────────
 	def paint_options(correct=None):
@@ -100,7 +113,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 			answer_field = t.text_field("Type your answer", autofocus=True, on_submit=lambda _: submit())
 			answer_area = answer_field
 		else:
-			answer_area = ft.Column([make_option(option) for option in question["options"]], spacing=10)
+			answer_area = ft.Column([make_option(idx, option) for idx, option in enumerate(question["options"])], spacing=10)
 
 		def show_feedback(is_correct, correct_answer):
 			feedback.visible = True
@@ -125,7 +138,12 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 		def submit(_=None):
 			if submitted[0]:
 				return
-			answer = (answer_field.value if answer_field else selected[0] or "").strip()
+			if answer_field:
+				answer = (answer_field.value or "").strip()
+			elif selected[0] is not None and selected[0] in option_tiles:
+				answer = (option_tiles[selected[0]][2] or "").strip()
+			else:
+				answer = ""
 			if not answer:
 				feedback.visible = True
 				feedback.bgcolor = t.RAISED
@@ -162,12 +180,16 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 
 		actions.controls = [t.primary_button("Check answer", ft.Icons.CHECK, submit)]
 
+		screen[0] = "question"
+		results_surface[0] = None
+		question_text[0] = ft.Text(question["question"], size=19 if narrow[0] else 22, weight=ft.FontWeight.W_600, color=t.TEXT)
+		question_surface[0] = t.surface(
+			question_text[0],
+			padding=16 if narrow[0] else 24,
+			radius=16,
+		)
 		body.controls = [
-			t.surface(
-				ft.Text(question["question"], size=19 if narrow else 22, weight=ft.FontWeight.W_600, color=t.TEXT),
-				padding=16 if narrow else 24,
-				radius=16,
-			),
+			question_surface[0],
 			answer_area,
 			feedback,
 			actions,
@@ -211,18 +233,19 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 		if on_close:
 			buttons.append(t.secondary_button("Back to course", ft.Icons.ARROW_BACK, on_close))
 
-		body.controls = [
-			t.surface(
-				ft.Column([
-					ring,
-					ft.Text("Quiz complete", size=22, weight=ft.FontWeight.W_700, color=t.TEXT),
-					ft.Text(message, size=14, color=t.MUTED, text_align=ft.TextAlign.CENTER),
-					ft.Row(buttons, alignment=ft.MainAxisAlignment.CENTER, spacing=10, wrap=True),
-				], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=16),
-				padding=20 if narrow else 32,
-				radius=18,
-			)
-		]
+		screen[0] = "results"
+		question_surface[0] = None
+		results_surface[0] = t.surface(
+			ft.Column([
+				ring,
+				ft.Text("Quiz complete", size=22, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Text(message, size=14, color=t.MUTED, text_align=ft.TextAlign.CENTER),
+				ft.Row(buttons, alignment=ft.MainAxisAlignment.CENTER, spacing=10, wrap=True),
+			], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=16),
+			padding=20 if narrow[0] else 32,
+			radius=18,
+		)
+		body.controls = [results_surface[0]]
 		page.update()
 
 	# ── Layout ─────────────────────────────────────────────────────────────
@@ -243,6 +266,13 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 		ft.Container(height=4),
 		content,
 	], expand=True, spacing=12, scroll=ft.ScrollMode.AUTO)
+	def on_resize(_=None):
+		was_narrow = narrow[0]
+		narrow[0] = (page.width or 1000) < 720
+		if narrow[0] != was_narrow:
+			apply_narrow()
+
+	page.on_resize = on_resize
 	render_question()
 	return view
 
