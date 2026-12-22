@@ -264,3 +264,9 @@ def dialog_shell(title, content, actions):
         actions=actions,
         actions_padding=ft.Padding.all(16),
     )
+
+
+def dialog_content_width(page, max_width: int = 420, min_width: int = 200) -> int:
+    """Keep dialog content inside narrow (mobile) screens."""
+    viewport = page.width or 1000
+    return min(max_width, max(min_width, int(viewport - 96)))

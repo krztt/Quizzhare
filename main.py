@@ -530,7 +530,7 @@ def _show_error_dialog(page: ft.Page, title: str, message: str, on_status=None) 
 		on_status(message)
 	page.show_dialog(t.dialog_shell(
 		title,
-		ft.Text(message, color=t.MUTED, width=360),
+		ft.Text(message, color=t.MUTED, width=t.dialog_content_width(page, 360)),
 		[t.primary_button("OK", ft.Icons.CHECK, lambda _: page.pop_dialog())],
 	))
 
@@ -758,7 +758,7 @@ def _build_builtin_quiz_view(page: ft.Page, file_path: str, on_close) -> ft.Cont
 			card_items.append(ft.Container(
 				content=ft.Row([
 					ft.Icon(ft.Icons.CHECK_CIRCLE if feedback[1] == t.SUCCESS else ft.Icons.CANCEL, size=18, color=feedback[1]),
-					ft.Text(feedback[0], size=13, weight=ft.FontWeight.W_600, color=feedback[1], expand=True),
+					ft.Text(feedback[0], size=13, weight=ft.FontWeight.W_600, color=feedback[1]),
 					t.primary_button("Next" if idx[0] + 1 < len(questions) else "Finish", ft.Icons.ARROW_FORWARD, next_question),
 				], spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				padding=12,
@@ -853,6 +853,8 @@ def main(page: ft.Page):
 		padding=14,
 	)
 	topbar_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+	topbar_actions_row = ft.Row(spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+	topbar_host = ft.Column([topbar_row], spacing=8)
 	filter_row = ft.Container()
 	stats_row = ft.Row(spacing=10, wrap=True)
 	grid_area = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO)
@@ -988,7 +990,7 @@ def main(page: ft.Page):
 
 		page.show_dialog(t.dialog_shell(
 			f"Delete '{course.name}'?",
-			ft.Text("This removes the course from the library list.", color=t.MUTED, width=340),
+			ft.Text("This removes the course from the library list.", color=t.MUTED, width=t.dialog_content_width(page, 340)),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.danger_button("Delete", ft.Icons.DELETE_OUTLINE, do_delete),
@@ -1020,7 +1022,7 @@ def main(page: ft.Page):
 		page.show_dialog(t.dialog_shell(
 			f"Remove '{item.title}'?",
 			ft.Column([
-				ft.Text("This removes the item from your Quizzhare library.", color=t.MUTED, width=360),
+				ft.Text("This removes the item from your Quizzhare library.", color=t.MUTED, width=t.dialog_content_width(page, 360)),
 				remove_file_cb,
 			], spacing=8, tight=True),
 			[
@@ -1320,7 +1322,7 @@ def main(page: ft.Page):
 		page.show_dialog(sheet)
 
 	# ── Library View rendering ─────────────────────────────────────────────
-	def _stat_card(label: str, value: int, icon_name, color: str, expand: bool = False) -> ft.Container:
+	def _stat_card(label: str, value: int, icon_name, color: str, expand=None) -> ft.Container:
 		return ft.Container(
 			content=ft.Row([
 				ft.Container(
@@ -1488,6 +1490,7 @@ def main(page: ft.Page):
 			filter_row.content = ft.Column(
 				[ft.Row(chips, spacing=6, wrap=True), search_field],
 				spacing=8,
+				tight=True,
 				horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
 			)
 		else:
@@ -1535,25 +1538,33 @@ def main(page: ft.Page):
 		if not narrow[0]:
 			sidebar_container.content = build_sidebar_content(in_sheet=False)
 
-		topbar_controls: list[ft.Control] = []
 		if narrow[0]:
-			topbar_controls.append(t.icon_button(ft.Icons.MENU, "Courses & menu", open_mobile_menu, color=t.TEXT))
-		topbar_controls.extend([
-			ft.Text(active_title, size=20 if not narrow[0] else 18, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-			t.ghost_button("Import", ft.Icons.UPLOAD_FILE, open_import_dialog) if not narrow[0] else t.icon_button(ft.Icons.UPLOAD_FILE, "Import file", open_import_dialog, color=t.TEXT),
-			t.secondary_button("New Quiz", ft.Icons.QUIZ_OUTLINED, open_new_quiz_dialog) if not narrow[0] else t.icon_button(ft.Icons.QUIZ_OUTLINED, "New quiz", open_new_quiz_dialog, color=t.TEXT),
-			t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),
-		])
-		topbar_row.controls = topbar_controls
-		topbar_row.wrap = narrow[0]
+			topbar_row.controls = [
+				t.icon_button(ft.Icons.MENU, "Courses & menu", open_mobile_menu, color=t.TEXT),
+				ft.Text(active_title, size=18, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+			]
+			topbar_actions_row.controls = [
+				t.icon_button(ft.Icons.UPLOAD_FILE, "Import file", open_import_dialog, color=t.TEXT),
+				t.icon_button(ft.Icons.QUIZ_OUTLINED, "New quiz", open_new_quiz_dialog, color=t.TEXT),
+				t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),
+			]
+			topbar_host.controls = [topbar_row, topbar_actions_row]
+		else:
+			topbar_row.controls = [
+				ft.Text(active_title, size=20, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+				t.ghost_button("Import", ft.Icons.UPLOAD_FILE, open_import_dialog),
+				t.secondary_button("New Quiz", ft.Icons.QUIZ_OUTLINED, open_new_quiz_dialog),
+				t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),
+			]
+			topbar_host.controls = [topbar_row]
 
 		total_quizzes = sum(1 for m in materials_cache if _is_quiz_material(m))
 		total_docs = len(materials_cache) - total_quizzes
 		stats_row.wrap = narrow[0]
 		stats_row.controls = [
-			_stat_card("Courses", len(courses_cache), ft.Icons.FOLDER_OUTLINED, t.PRIMARY, expand=not narrow[0]),
-			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, expand=not narrow[0]),
-			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=not narrow[0]),
+			_stat_card("Courses", len(courses_cache), ft.Icons.FOLDER_OUTLINED, t.PRIMARY, expand=None if narrow[0] else True),
+			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, expand=None if narrow[0] else True),
+			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=None if narrow[0] else True),
 		]
 		render_grid_only()
 
@@ -1576,7 +1587,7 @@ def main(page: ft.Page):
 	main_panel = ft.Column(
 		[
 			ft.Container(
-				content=topbar_row,
+				content=topbar_host,
 				padding=ft.Padding.symmetric(horizontal=14, vertical=10),
 				bgcolor=t.PANEL,
 				border_radius=14,

@@ -76,7 +76,7 @@ def open_pdf_export_dialog(
 	if not ok:
 		page.show_dialog(t.dialog_shell(
 			"PDF Maker unavailable",
-			ft.Text(hint, color=t.MUTED, width=380),
+			ft.Text(hint, color=t.MUTED, width=t.dialog_content_width(page, 380)),
 			[t.primary_button("OK", ft.Icons.CHECK, lambda _: page.pop_dialog())],
 		))
 		return
@@ -207,7 +207,7 @@ def open_pdf_export_dialog(
 				ft.Column([
 					ft.Text("Your printable study PDF is ready.", color=t.TEXT, size=14, weight=ft.FontWeight.W_600),
 					ft.Text(str(saved), color=t.MUTED, size=12, selectable=True),
-				], spacing=6, tight=True, width=420),
+				], spacing=6, tight=True, width=t.dialog_content_width(page, 420)),
 				[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
 			))
 
@@ -230,8 +230,8 @@ def open_pdf_export_dialog(
 				busy_row,
 				err_text,
 			], spacing=8, scroll=ft.ScrollMode.AUTO, tight=True),
-			width=440,
-			height=430,
+			width=t.dialog_content_width(page, 440),
+			height=min(430, max(200, int((page.height or 720) * 0.7))),
 		),
 		[
 			t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -386,7 +386,7 @@ class PomodoroController:
 				ft.Text(
 					f"Great work ({self.focus_minutes} min logged). Ready for a {self.break_minutes}-minute break?",
 					color=t.MUTED,
-					width=340,
+					width=t.dialog_content_width(self.page, 340),
 				),
 				[
 					t.ghost_button("Dismiss", on_click=lambda _: self.page.pop_dialog()),
@@ -401,7 +401,7 @@ class PomodoroController:
 				self.on_status("Break finished — ready for your next focus round.")
 			self.page.show_dialog(t.dialog_shell(
 				"Break finished",
-				ft.Text(f"Ready to start another {self.focus_minutes}-minute focus sprint?", color=t.MUTED, width=340),
+				ft.Text(f"Ready to start another {self.focus_minutes}-minute focus sprint?", color=t.MUTED, width=t.dialog_content_width(self.page, 340)),
 				[
 					t.ghost_button("Later", on_click=lambda _: self.page.pop_dialog()),
 					t.primary_button("Start focus", ft.Icons.PLAY_ARROW, lambda _: (self.page.pop_dialog(), self.start())),
@@ -495,7 +495,7 @@ class PomodoroController:
 						),
 					], spacing=8),
 				], spacing=12, tight=True),
-				width=380,
+				width=t.dialog_content_width(self.page, 380),
 			),
 			[
 				t.ghost_button("Close", on_click=lambda _: self.page.pop_dialog()),
@@ -1142,7 +1142,7 @@ class FlashcardsController:
 			"Edit flashcard" if existing else "New flashcard",
 			ft.Container(
 				content=ft.Column([front_field, back_field, sec_dd, tags_field, err], spacing=10, tight=True),
-				width=420,
+				width=t.dialog_content_width(self.page, 420),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: self.page.pop_dialog()),
@@ -1158,7 +1158,7 @@ class FlashcardsController:
 					"No manual cards yet. Highlighted text is automatically available as cards, "
 					"or click 'Add card' to write custom Q&A cards.",
 					color=t.MUTED,
-					width=380,
+					width=t.dialog_content_width(self.page, 380),
 				),
 				[
 					t.ghost_button("Close", on_click=lambda _: self.page.pop_dialog()),
@@ -1201,7 +1201,11 @@ class FlashcardsController:
 		]
 		self.page.show_dialog(t.dialog_shell(
 			f"Manage deck ({len(document.cards)} manual card(s))",
-			ft.Container(content=ft.Column(rows, spacing=8, scroll=ft.ScrollMode.AUTO), width=460, height=360),
+			ft.Container(
+				content=ft.Column(rows, spacing=8, scroll=ft.ScrollMode.AUTO),
+				width=t.dialog_content_width(self.page, 460),
+				height=min(360, max(200, int((self.page.height or 720) * 0.6))),
+			),
 			[
 				t.ghost_button("Close", on_click=lambda _: self.page.pop_dialog()),
 				t.primary_button("Add card", ft.Icons.ADD, lambda _: (self.page.pop_dialog(), self.open_card_editor(document, on_dirty, on_refresh))),
@@ -1225,7 +1229,7 @@ class FlashcardsController:
 
 		self.page.show_dialog(t.dialog_shell(
 			"Reset spaced repetition progress?",
-			ft.Text("This clears all due dates and mastery ratings for this material only (cards stay intact).", color=t.MUTED, width=360),
+			ft.Text("This clears all due dates and mastery ratings for this material only (cards stay intact).", color=t.MUTED, width=t.dialog_content_width(self.page, 360)),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: self.page.pop_dialog()),
 				t.danger_button("Reset progress", ft.Icons.RESTART_ALT, do_reset),
@@ -1522,7 +1526,7 @@ class BlurtController:
 		if self.material_id is None:
 			self.page.show_dialog(t.dialog_shell(
 				"Past blurts",
-				ft.Text("Save this reviewer inside a course to keep local blurt history.", color=t.MUTED, width=360),
+				ft.Text("Save this reviewer inside a course to keep local blurt history.", color=t.MUTED, width=t.dialog_content_width(self.page, 360)),
 				[t.primary_button("OK", ft.Icons.CHECK, lambda _: self.page.pop_dialog())],
 			))
 			return
@@ -1532,7 +1536,7 @@ class BlurtController:
 		if not attempts:
 			self.page.show_dialog(t.dialog_shell(
 				"Past blurts",
-				ft.Text("No blurts saved for this reviewer yet.", color=t.MUTED, width=340),
+				ft.Text("No blurts saved for this reviewer yet.", color=t.MUTED, width=t.dialog_content_width(self.page, 340)),
 				[t.primary_button("Close", ft.Icons.CLOSE, lambda _: self.page.pop_dialog())],
 			))
 			return
@@ -1581,8 +1585,8 @@ class BlurtController:
 			f"Past blurts ({len(attempts)})",
 			ft.Container(
 				content=ft.Column(rows, spacing=8, scroll=ft.ScrollMode.AUTO),
-				width=480,
-				height=380,
+				width=t.dialog_content_width(self.page, 480),
+				height=min(380, max(200, int((self.page.height or 720) * 0.6))),
 			),
 			[t.ghost_button("Close", on_click=lambda _: self.page.pop_dialog())],
 		))
@@ -1741,7 +1745,7 @@ class BlurtController:
 				ft.dropdown.Option("en", "English"),
 				ft.dropdown.Option("tl", "Tagalog"),
 			],
-			width=180,
+			width=180 if not narrow else 140,
 			dense=True,
 			filled=True,
 			bgcolor=t.RAISED,
@@ -2280,7 +2284,7 @@ class FeynmanController:
 				ft.dropdown.Option("en", "English"),
 				ft.dropdown.Option("tl", "Tagalog"),
 			],
-			width=180,
+			width=180 if not narrow else 140,
 			dense=True,
 			filled=True,
 			bgcolor=t.RAISED,

@@ -357,6 +357,8 @@ def build_view(
 
 	
 	header_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+	header_actions_row = ft.Row(spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+	header_host = ft.Column([header_row], spacing=8)
 	sub_toolbar = ft.Container(
 		padding=ft.Padding.symmetric(horizontal=14, vertical=8),
 		bgcolor=t.PANEL,
@@ -559,7 +561,7 @@ def build_view(
 
 		page.show_dialog(t.dialog_shell(
 			"Unsaved changes",
-			ft.Text("You have unsaved highlights, notes, cues, cards, or edits. Save before leaving?", color=t.MUTED, width=360),
+			ft.Text("You have unsaved highlights, notes, cues, cards, or edits. Save before leaving?", color=t.MUTED, width=t.dialog_content_width(page, 360)),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.danger_button("Discard", ft.Icons.DELETE_OUTLINE, discard_and_close),
@@ -614,7 +616,7 @@ def build_view(
 				ft.Text(
 					f"{orphans} highlight(s)/note(s) were attached to deleted or rewritten text and can no longer be linked. Remove them and save?",
 					color=t.MUTED,
-					width=360,
+					width=t.dialog_content_width(page, 360),
 				),
 				[
 					t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -669,7 +671,7 @@ def build_view(
 
 		page.show_dialog(t.dialog_shell(
 			"Discard unsaved changes?",
-			ft.Text("Reloading from disk will discard your unsaved changes.", color=t.MUTED, width=360),
+			ft.Text("Reloading from disk will discard your unsaved changes.", color=t.MUTED, width=t.dialog_content_width(page, 360)),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.danger_button("Discard & reload", ft.Icons.REFRESH, confirm_reload),
@@ -876,8 +878,8 @@ def build_view(
 					opts_col,
 					err_text,
 				], spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
-				width=420,
-				height=430,
+				width=t.dialog_content_width(page, 420),
+				height=min(430, max(200, int((page.height or 720) * 0.7))),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -1144,7 +1146,7 @@ def build_view(
 				if existing.note.strip():
 					page.show_dialog(t.dialog_shell(
 						"Remove highlight and note?",
-						ft.Text("This highlight has a note attached. Remove both?", color=t.MUTED, width=340),
+						ft.Text("This highlight has a note attached. Remove both?", color=t.MUTED, width=t.dialog_content_width(page, 340)),
 						[
 							t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 							t.danger_button("Remove", ft.Icons.DELETE, lambda _: (page.pop_dialog(), _remove())),
@@ -1264,7 +1266,7 @@ def build_view(
 		if count > 0:
 			page.show_dialog(t.dialog_shell(
 				"Delete section?",
-				ft.Text(f"'{section.heading}' contains {count} highlight(s)/note(s). Delete anyway?", color=t.MUTED, width=340),
+				ft.Text(f"'{section.heading}' contains {count} highlight(s)/note(s). Delete anyway?", color=t.MUTED, width=t.dialog_content_width(page, 340)),
 				[
 					t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 					t.danger_button("Delete", ft.Icons.DELETE, lambda _: (page.pop_dialog(), _do_delete())),
@@ -1573,42 +1575,61 @@ def build_view(
 			],
 		)
 
+		export_btn = t.icon_button(
+			ft.Icons.PICTURE_AS_PDF_OUTLINED,
+			"Export printable study PDF",
+			lambda _: open_pdf_export_dialog(
+				page,
+				document,
+				exports_dir,
+				course_id=_current_course_id(),
+				on_status=lambda msg: set_status(msg, update_now=True),
+			),
+			color=t.TEXT,
+		)
+		find_btn = t.icon_button(ft.Icons.SEARCH, "Find (Ctrl+F)", toggle_search, color=t.PRIMARY if search_open[0] else t.TEXT)
+		outline_btn = t.icon_button(ft.Icons.TOC, "Outline & Pages", lambda _: toggle_drawer("outline"), color=t.PRIMARY if drawer_open[0] and drawer_tab[0] == "outline" else t.TEXT)
+		highlights_btn = ft.Row([
+			t.icon_button(ft.Icons.BOOKMARKS_OUTLINED, "Highlights & Notes", lambda _: toggle_drawer("highlights"), color=t.PRIMARY if drawer_open[0] and drawer_tab[0] == "highlights" else t.TEXT),
+			highlight_badge,
+		], spacing=0)
+		reload_btn = t.icon_button(ft.Icons.REFRESH, "Reload from disk", request_reload, color=t.MUTED)
+		save_btn = t.primary_button("Save", ft.Icons.SAVE, perform_save) if not narrow[0] else t.icon_button(ft.Icons.SAVE, "Save (Ctrl+S)", perform_save, color=t.PRIMARY)
+
+		if narrow[0]:
+			title_row: list[ft.Control] = []
+			if on_close:
+				title_row.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", request_close, color=t.TEXT))
+			title_row.extend([
+				ft.Text(document.title, size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True),
+				unsaved_pill,
+				save_btn,
+			])
+			header_actions_row.controls = [mode_menu, pomodoro.pill, export_btn, find_btn, outline_btn, highlights_btn, reload_btn]
+			header_host.controls = [
+				ft.Row(title_row, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				header_actions_row,
+			]
+			return
+
 		controls: list[ft.Control] = []
 		if on_close:
 			controls.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", request_close, color=t.TEXT))
-		if not narrow[0]:
-			controls.append(ft.Container(content=title_field, width=210))
-		else:
-			controls.append(ft.Text(document.title, size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True))
-		controls.append(unsaved_pill)
-		controls.append(mode_menu)
-		if not narrow[0]:
-			controls.append(ft.Container(expand=True))
 		controls.extend([
+			ft.Container(content=title_field, width=210),
+			unsaved_pill,
+			mode_menu,
+			ft.Container(expand=True),
 			pomodoro.pill,
-			t.icon_button(
-				ft.Icons.PICTURE_AS_PDF_OUTLINED,
-				"Export printable study PDF",
-				lambda _: open_pdf_export_dialog(
-					page,
-					document,
-					exports_dir,
-					course_id=_current_course_id(),
-					on_status=lambda msg: set_status(msg, update_now=True),
-				),
-				color=t.TEXT,
-			),
-			t.icon_button(ft.Icons.SEARCH, "Find (Ctrl+F)", toggle_search, color=t.PRIMARY if search_open[0] else t.TEXT),
-			t.icon_button(ft.Icons.TOC, "Outline & Pages", lambda _: toggle_drawer("outline"), color=t.PRIMARY if drawer_open[0] and drawer_tab[0] == "outline" else t.TEXT),
-			ft.Row([
-				t.icon_button(ft.Icons.BOOKMARKS_OUTLINED, "Highlights & Notes", lambda _: toggle_drawer("highlights"), color=t.PRIMARY if drawer_open[0] and drawer_tab[0] == "highlights" else t.TEXT),
-				highlight_badge,
-			], spacing=0),
-			t.icon_button(ft.Icons.REFRESH, "Reload from disk", request_reload, color=t.MUTED),
-			t.primary_button("Save", ft.Icons.SAVE, perform_save) if not narrow[0] else t.icon_button(ft.Icons.SAVE, "Save (Ctrl+S)", perform_save, color=t.PRIMARY),
+			export_btn,
+			find_btn,
+			outline_btn,
+			highlights_btn,
+			reload_btn,
+			save_btn,
 		])
 		header_row.controls = controls
-		header_row.wrap = narrow[0]
+		header_host.controls = [header_row]
 
 	def _pagination_controls() -> list[ft.Control]:
 		is_bm = current_page[0] in document.bookmarks
@@ -2104,7 +2125,7 @@ def build_view(
 		vertical_alignment=ft.CrossAxisAlignment.STRETCH,
 	)
 	main_layout = ft.Column(
-		[header_row, search_bar, sub_toolbar, body_row, status_bar],
+		[header_host, search_bar, sub_toolbar, body_row, status_bar],
 		expand=True,
 		spacing=10,
 		horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
