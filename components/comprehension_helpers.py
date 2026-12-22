@@ -187,3 +187,93 @@ def find_term_spans(line: str, terms: list[str]) -> list[tuple[int, int]]:
 			if end > prev_e:
 				merged[-1] = (prev_s, end)
 	return merged
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_ACRONYM_RE = re.compile(r"\b[A-Z]{2,6}\b")
+_NON_JARGON_CAPS = frozenset({
+	"II", "III", "IV", "VI", "OK", "AM", "PM", "NO", "VS", "PH", "US", "UK",
+})
+
+
+def _is_acronym_defined(acronym: str, text: str) -> bool:
+	"""Return True if acronym is paired with a parenthetical expansion either way."""
+	after_pat = re.compile(rf"\b{re.escape(acronym)}\s*\([^)]{{3,}}\)")
+	inside_pat = re.compile(rf"\([^)]*\b{re.escape(acronym)}\b[^)]*\)")
+	return bool(after_pat.search(text) or inside_pat.search(text))
+
+
+def detect_feynman_gaps(
+	explanation: str,
+	sections_or_one: Any,
+	min_words: int = 15,
+	max_sentence_words: int = 24,
+	max_keywords: int = 12,
+) -> dict[str, Any]:
+	"""Flag brevity, complex sentences, undefined acronyms, and missing source concepts."""
+	raw = (explanation or "").strip()
+	if not raw:
+		return {
+			"word_count": 0,
+			"sentence_count": 0,
+			"too_brief": False,
+			"long_sentences": [],
+			"undefined_acronyms": [],
+			"missing_concepts": [],
+			"covered_concepts": [],
+			"source_label": "key terms",
+			"flags": [],
+		}
+
+	words = _WORD_RE.findall(raw)
+	word_count = len(words)
+	too_brief = word_count < min_words
+
+	sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(raw) if _WORD_RE.search(s)]
+	long_sentences: list[dict[str, Any]] = []
+	for sent in sentences:
+		sent_words = _WORD_RE.findall(sent)
+		if len(sent_words) > max_sentence_words:
+			preview = f"{sent[:77]}..." if len(sent) > 80 else sent
+			long_sentences.append({"count": len(sent_words), "preview": preview})
+
+	# Skip acronym check if the whole note was typed in ALL CAPS.
+	undefined_acronyms: list[str] = []
+	if raw != raw.upper():
+		seen_acr: set[str] = set()
+		for acr in _ACRONYM_RE.findall(raw):
+			if acr in _NON_JARGON_CAPS or acr in seen_acr:
+				continue
+			seen_acr.add(acr)
+			if not _is_acronym_defined(acr, raw):
+				undefined_acronyms.append(acr)
+
+	term_check = find_missing_terms(raw, sections_or_one, max_keywords=max_keywords)
+	missing_concepts = term_check["missing"]
+	covered_concepts = term_check["covered"]
+
+	flags: list[str] = []
+	if too_brief:
+		flags.append(f"Too brief ({word_count} words) — aim for at least {min_words} words with a plain example.")
+	for item in long_sentences[:4]:
+		flags.append(f"Long sentence ({item['count']} words) — split into simpler steps: \"{item['preview']}\"")
+	if len(long_sentences) > 4:
+		flags.append(f"+{len(long_sentences) - 4} more sentence(s) over {max_sentence_words} words.")
+	if undefined_acronyms:
+		flags.append("Undefined acronym(s): " + ", ".join(undefined_acronyms))
+	if missing_concepts:
+		preview_terms = ", ".join(m[:32] for m in missing_concepts[:4])
+		extra = f" (+{len(missing_concepts) - 4} more)" if len(missing_concepts) > 4 else ""
+		flags.append(f"Missing source concept(s): {preview_terms}{extra}")
+
+	return {
+		"word_count": word_count,
+		"sentence_count": len(sentences),
+		"too_brief": too_brief,
+		"long_sentences": long_sentences,
+		"undefined_acronyms": undefined_acronyms,
+		"missing_concepts": missing_concepts,
+		"covered_concepts": covered_concepts,
+		"source_label": term_check["source_label"],
+		"flags": flags,
+	}

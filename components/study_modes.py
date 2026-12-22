@@ -1,5 +1,6 @@
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import flet as ft
 
@@ -31,6 +32,7 @@ from file_handler import (
 )
 from components.comprehension_helpers import (
 	build_vocab_hint,
+	detect_feynman_gaps,
 	find_missing_terms,
 	find_term_spans,
 )
@@ -2012,6 +2014,538 @@ class BlurtController:
 			content=ft.Column(diff_items, spacing=10),
 			width=card_width,
 			padding=ft.Padding.symmetric(horizontal=pad_x, vertical=16 if narrow else 22),
+			bgcolor=paper_cfg["bg"],
+			border_radius=14,
+			border=ft.Border.all(1, paper_cfg["border"]),
+		))
+		return controls
+
+
+# ── Feynman Mode (Plain-Language Teaching + Heuristic Gap Flagging + Offline Voice) ──
+class FeynmanController:
+	def __init__(self, page: ft.Page, material_id: int | None):
+		self.page = page
+		self.material_id = material_id
+		self.section_id: str | None = None
+		self.hide_source = False
+		self.language = "auto"  # "auto" (mixed EN/TL), "en", "tl"
+		self.is_transcribing = False
+		self.voice_note = ""
+		self._disposed = False
+		self._transcribe_token = 0
+		self._recorder = OfflineVoiceRecorder()
+		self._last_results: dict[str, dict[str, Any]] = {}
+		self._cleared_missing: dict[str, set[str]] = {}
+
+	def _resolve_section(
+		self,
+		all_sections: list[DocumentSection],
+		active_sections: list[DocumentSection],
+	) -> DocumentSection | None:
+		if not all_sections:
+			return None
+		if self.section_id:
+			match = next((s for s in all_sections if s.id == self.section_id), None)
+			if match is not None:
+				return match
+		return active_sections[0] if active_sections else all_sections[0]
+
+	def stop_if_recording(self) -> bool:
+		"""Cancel any active recording or pending transcription. Returns True if active."""
+		was_active = self._recorder.is_recording or self.is_transcribing
+		self._transcribe_token += 1
+		if self._recorder.is_recording:
+			self._recorder.cancel()
+		self.is_transcribing = False
+		return was_active
+
+	def dispose(self) -> None:
+		self._disposed = True
+		self.stop_if_recording()
+
+	def _sync_gap_flags(self, sec: DocumentSection, result: dict[str, Any], cleared: set[str]) -> None:
+		active_missing = [m for m in result["missing_concepts"] if m.casefold() not in cleared]
+		updated_flags = [
+			f for f in result["flags"]
+			if not f.startswith("Missing source concept(s):")
+		]
+		if active_missing:
+			preview = ", ".join(m[:32] for m in active_missing[:4])
+			extra = f" (+{len(active_missing) - 4} more)" if len(active_missing) > 4 else ""
+			updated_flags.append(f"Missing source concept(s): {preview}{extra}")
+		sec.gap_flags = updated_flags
+
+	def build(
+		self,
+		document: ParsedDocument,
+		active_sections: list[DocumentSection],
+		paper_cfg: dict,
+		font_size: int,
+		narrow: bool,
+		on_dirty,
+		on_refresh,
+		on_status,
+		content_width: int = 1020,
+	) -> list[ft.Control]:
+		all_sections = document.sections
+		card_width = min(980, max(280, content_width))
+		pad_x = 16 if narrow else 22
+		if not all_sections:
+			return [t.empty_state(ft.Icons.SCHOOL_OUTLINED, "No content to simplify", "Add notes in Study mode first.")]
+
+		sec = self._resolve_section(all_sections, active_sections)
+		if sec is None:
+			return []
+		self.section_id = sec.id
+
+		is_dark = paper_cfg["dark"]
+		primary_fg = t.PRIMARY if is_dark else "#2B46A8"
+		success_fg = t.SUCCESS if is_dark else "#136F50"
+		danger_fg = t.DANGER if is_dark else "#B4233C"
+		warn_fg = t.WARN if is_dark else "#8A5A00"
+
+		def _paper_ghost_btn(label: str, icon, on_click, disabled: bool = False) -> ft.TextButton:
+			return ft.TextButton(
+				label,
+				icon=icon,
+				on_click=on_click,
+				disabled=disabled,
+				style=ft.ButtonStyle(
+					color=paper_cfg["muted"],
+					shape=ft.RoundedRectangleBorder(radius=10),
+					padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+				),
+			)
+
+		voice_ready, voice_hint = voice_availability()
+		recording = self._recorder.is_recording
+		vocab_targets = find_missing_terms("", sec)["targets"]
+
+		# ── Toolbar (dark strip for crisp contrast across paper themes) ────
+		def on_section_select(e):
+			if self.stop_if_recording():
+				self.voice_note = "Recording cancelled (switched section)."
+			else:
+				self.voice_note = ""
+			self.section_id = e.control.value
+			on_refresh()
+
+		sec_dd = ft.Dropdown(
+			value=sec.id,
+			options=[ft.dropdown.Option(s.id, s.heading[:42]) for s in all_sections],
+			width=260 if not narrow else max(180, card_width - 115),
+			dense=True,
+			filled=True,
+			bgcolor=t.RAISED,
+			border_color=t.LINE,
+			focused_border_color=t.PRIMARY,
+			border_radius=10,
+			on_select=on_section_select,
+		)
+
+		saved_flag_count = len(sec.gap_flags)
+		flag_pill_color = t.WARN if saved_flag_count else t.SUCCESS
+		flag_pill_label = f"{saved_flag_count} flag(s)" if saved_flag_count else "No flags"
+
+		toolbar = ft.Container(
+			content=ft.Row([
+				ft.Icon(ft.Icons.SCHOOL_OUTLINED, size=18, color=t.PRIMARY),
+				ft.Text("Feynman", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+				ft.Row([
+					ft.Text("Section:", size=12, color=t.MUTED),
+					sec_dd,
+				], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				t.pill(flag_pill_label, flag_pill_color),
+				t.ghost_button(
+					"Show source" if self.hide_source else "Hide source",
+					ft.Icons.VISIBILITY_OUTLINED if self.hide_source else ft.Icons.VISIBILITY_OFF_OUTLINED,
+					lambda _: (setattr(self, "hide_source", not self.hide_source), on_refresh()),
+				),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+			bgcolor=t.PANEL,
+			border_radius=12,
+			border=ft.Border.all(1, t.LINE),
+			width=card_width,
+		)
+
+		# ── Layout sizing (paired side-by-side on wide, stacked on narrow) ─
+		use_paired = (not narrow) and (not self.hide_source) and card_width >= 760
+		panel_w = (card_width - 14) // 2 if use_paired else card_width
+		inner_w = max(200, panel_w - pad_x * 2)
+
+		# ── Source card ────────────────────────────────────────────────────
+		source_items: list[ft.Control] = [
+			ft.Row([
+				ft.Text("Source material", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+				t.pill(sec.heading[:28], primary_fg),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			ft.Divider(color=paper_cfg["border"], height=8),
+		]
+		body_lines = [line for line in sec.content if line.strip()]
+		if body_lines:
+			for line in body_lines:
+				source_items.append(ft.Text(
+					line,
+					selectable=True,
+					size=font_size,
+					color=paper_cfg["text"],
+					style=ft.TextStyle(height=1.55, color=paper_cfg["text"]),
+				))
+		else:
+			source_items.append(ft.Text("No body text in this section yet.", size=12, color=paper_cfg["muted"]))
+
+		if sec.entries:
+			source_items.append(ft.Divider(color=paper_cfg["border"], height=10))
+			source_items.append(ft.Text("Highlights", size=11, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]))
+			for entry in sec.entries[:8]:
+				quote = (entry.quote or "").strip()
+				if quote:
+					source_items.append(ft.Text(f"• {quote}", size=12, color=paper_cfg["text"]))
+
+		source_card = ft.Container(
+			content=ft.Column(source_items, spacing=8),
+			width=panel_w,
+			padding=ft.Padding.symmetric(horizontal=pad_x, vertical=16 if narrow else 20),
+			bgcolor=paper_cfg["bg"],
+			border_radius=14,
+			border=ft.Border.all(1, paper_cfg["border"]),
+		)
+
+		# ── Voice recorder strip (dark container keeps buttons/dropdown legible) ──
+		def start_or_stop_voice(_):
+			if self.is_transcribing:
+				return
+			if not self._recorder.is_recording:
+				ok, msg = self._recorder.start()
+				self.voice_note = msg
+				on_status(msg)
+				on_refresh()
+				return
+
+			target_sec = sec
+			self._transcribe_token += 1
+			token = self._transcribe_token
+			self.is_transcribing = True
+			self.voice_note = "Transcribing offline (no audio is saved)..."
+			prompt_hint = build_vocab_hint(vocab_targets)
+			chosen_lang = self.language
+			on_status(self.voice_note)
+			on_refresh()
+
+			async def _transcribe_worker():
+				try:
+					text, detected = await asyncio.to_thread(
+						self._recorder.stop_and_transcribe,
+						prompt_hint,
+						chosen_lang,
+					)
+				except Exception as error:
+					if self._disposed or token != self._transcribe_token:
+						return
+					self.is_transcribing = False
+					self.voice_note = f"Transcription failed: {error}"
+					on_status(self.voice_note)
+					on_refresh()
+					return
+
+				if self._disposed or token != self._transcribe_token:
+					return
+				self.is_transcribing = False
+				if not text:
+					self.voice_note = "No speech detected (audio discarded)."
+				else:
+					existing = (target_sec.feynman_explanation or "").rstrip()
+					sep = "\n" if existing.strip() else ""
+					target_sec.feynman_explanation = f"{existing}{sep}{text}"
+					on_dirty()
+					lang_tag = f" ({detected})" if detected else ""
+					self.voice_note = f"Added transcript{lang_tag}. Edit anything or click Check gaps — no audio saved."
+				on_status(self.voice_note)
+				on_refresh()
+
+			self.page.run_task(_transcribe_worker)
+
+		def cancel_voice(_):
+			self._transcribe_token += 1
+			self._recorder.cancel()
+			self.voice_note = "Recording cancelled and discarded."
+			on_status(self.voice_note)
+			on_refresh()
+
+		lang_dd = ft.Dropdown(
+			value=self.language,
+			options=[
+				ft.dropdown.Option("auto", "Auto (Mixed)"),
+				ft.dropdown.Option("en", "English"),
+				ft.dropdown.Option("tl", "Tagalog"),
+			],
+			width=180,
+			dense=True,
+			filled=True,
+			bgcolor=t.RAISED,
+			border_color=t.LINE,
+			focused_border_color=t.PRIMARY,
+			border_radius=10,
+			on_select=lambda e: setattr(self, "language", e.control.value or "auto"),
+		)
+
+		voice_controls: list[ft.Control] = []
+		if recording:
+			voice_controls.extend([
+				t.danger_button("Stop & transcribe", ft.Icons.STOP, start_or_stop_voice),
+				t.ghost_button("Discard", ft.Icons.DELETE_OUTLINE, cancel_voice),
+				ft.Row([
+					ft.Icon(ft.Icons.FIBER_MANUAL_RECORD, size=14, color=t.DANGER),
+					ft.Text("Listening offline...", size=12, color=t.DANGER, weight=ft.FontWeight.W_600),
+				], spacing=4, tight=True),
+			])
+		elif self.is_transcribing:
+			voice_controls.append(ft.Row([
+				ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
+				ft.Text("Transcribing locally...", size=12, color=t.MUTED),
+			], spacing=8, tight=True))
+		else:
+			voice_controls.append(
+				t.secondary_button(
+					"Record voice",
+					ft.Icons.MIC_NONE,
+					start_or_stop_voice,
+					disabled=not voice_ready,
+				)
+			)
+			if voice_ready:
+				voice_controls.append(ft.Row([
+					ft.Text("Speech:", size=12, color=t.MUTED),
+					lang_dd,
+				], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+		voice_caption = self.voice_note or voice_hint
+		caption_is_error = voice_caption.startswith(("Transcription failed", "Could not", "Offline mic", "Offline STT"))
+		voice_bar = ft.Container(
+			content=ft.Column([
+				ft.Row(voice_controls, spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Text(
+					voice_caption,
+					size=11,
+					color=t.DANGER if caption_is_error else t.MUTED,
+				),
+			], spacing=6),
+			width=inner_w,
+			padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+			border_radius=10,
+			bgcolor=t.PANEL,
+			border=ft.Border.all(1, t.LINE),
+		)
+
+		# ── Plain-language explanation card ────────────────────────────────
+		def on_explanation_change(e):
+			sec.feynman_explanation = e.control.value or ""
+			on_dirty()
+
+		def run_gap_check(_):
+			if recording:
+				on_status("Stop recording first so your speech can be transcribed.")
+				return
+			text = (sec.feynman_explanation or "").strip()
+			if not text:
+				sec.gap_flags = []
+				self._last_results.pop(sec.id, None)
+				self._cleared_missing.pop(sec.id, None)
+				on_dirty()
+				on_status("Write or speak a plain-language explanation first, then check gaps.")
+				on_refresh()
+				return
+			result = detect_feynman_gaps(text, sec)
+			self._last_results[sec.id] = result
+			self._cleared_missing[sec.id] = set()
+			self._sync_gap_flags(sec, result, set())
+			on_dirty()
+			if not sec.gap_flags:
+				on_status("Clear explanation — no brevity, sentence, acronym, or concept gaps flagged.")
+			else:
+				on_status(f"Flagged {len(sec.gap_flags)} area(s) to simplify or expand.")
+			on_refresh()
+
+		def clear_explanation(_):
+			sec.feynman_explanation = ""
+			sec.gap_flags = []
+			self.voice_note = ""
+			self._last_results.pop(sec.id, None)
+			self._cleared_missing.pop(sec.id, None)
+			on_dirty()
+			on_status("Cleared Feynman explanation for this section.")
+			on_refresh()
+
+		explain_field = ft.TextField(
+			label="Explain it like you're teaching a beginner",
+			hint_text="Avoid jargon unless you define it in parentheses. Type, record offline voice, or press Win+H...",
+			value=sec.feynman_explanation or "",
+			width=inner_w,
+			multiline=True,
+			min_lines=8,
+			max_lines=18,
+			filled=True,
+			bgcolor=paper_cfg["note_bg"],
+			color=paper_cfg["text"],
+			border_color=paper_cfg["border"],
+			focused_border_color=primary_fg,
+			label_style=ft.TextStyle(color=paper_cfg["muted"]),
+			on_change=on_explanation_change,
+		)
+
+		explain_card = ft.Container(
+			content=ft.Column([
+				ft.Row([
+					ft.Text("Your plain-language explanation", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+					t.pill("Saved in .revx", primary_fg),
+				], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Text(
+					"Checks: ≥15 words • ≤24 words/sentence • acronyms defined in () • key source concepts.",
+					size=11,
+					color=paper_cfg["muted"],
+				),
+				voice_bar,
+				explain_field,
+				ft.Row([
+					t.primary_button("Check gaps", ft.Icons.FACT_CHECK_OUTLINED, run_gap_check, disabled=self.is_transcribing),
+					_paper_ghost_btn("Clear", ft.Icons.CLEAR, clear_explanation, disabled=recording or self.is_transcribing),
+				], spacing=8, wrap=True),
+			], spacing=10),
+			width=panel_w,
+			padding=ft.Padding.symmetric(horizontal=pad_x, vertical=16 if narrow else 20),
+			bgcolor=paper_cfg["bg"],
+			border_radius=14,
+			border=ft.Border.all(1, paper_cfg["border"]),
+		)
+
+		if self.hide_source:
+			body_layout: ft.Control = explain_card
+		elif use_paired:
+			body_layout = ft.Row(
+				[source_card, explain_card],
+				spacing=14,
+				vertical_alignment=ft.CrossAxisAlignment.START,
+			)
+		else:
+			body_layout = ft.Column([source_card, explain_card], spacing=12)
+
+		controls: list[ft.Control] = [toolbar, body_layout]
+
+		# ── Gap flags & concept review card ────────────────────────────────
+		result = self._last_results.get(sec.id)
+		if result is None and not sec.gap_flags:
+			return controls
+
+		gap_items: list[ft.Control] = []
+		if result is not None:
+			cleared = self._cleared_missing.setdefault(sec.id, set())
+			active_missing = [m for m in result["missing_concepts"] if m.casefold() not in cleared]
+			covered = list(result["covered_concepts"]) + [
+				m for m in result["missing_concepts"] if m.casefold() in cleared
+			]
+
+			def toggle_missing_chip(term: str):
+				key = term.casefold()
+				if key in cleared:
+					cleared.discard(key)
+				else:
+					cleared.add(key)
+				self._sync_gap_flags(sec, result, cleared)
+				on_dirty()
+				on_refresh()
+
+			has_issues = bool(sec.gap_flags)
+			gap_items.append(ft.Row([
+				ft.Text(
+					f"Explanation gaps ({len(sec.gap_flags)})" if has_issues else "Explanation looks clear",
+					size=15,
+					weight=ft.FontWeight.W_700,
+					color=warn_fg if has_issues else success_fg,
+				),
+				t.pill(f"{result['word_count']} words • {result['sentence_count']} sentence(s)", paper_cfg["muted"]),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+			if result["too_brief"]:
+				gap_items.append(ft.Text(
+					f"• Too brief ({result['word_count']} words) — expand with at least 15 words and a concrete example.",
+					size=12,
+					color=warn_fg,
+				))
+
+			for item in result["long_sentences"][:6]:
+				gap_items.append(ft.Text(
+					f"• Long sentence ({item['count']} words) — try splitting: \"{item['preview']}\"",
+					size=12,
+					color=warn_fg,
+				))
+
+			if result["undefined_acronyms"]:
+				gap_items.append(ft.Text("Undefined acronyms (define in parentheses):", size=12, weight=ft.FontWeight.W_600, color=danger_fg))
+				gap_items.append(ft.Row([
+					t.pill(acr, danger_fg)
+					for acr in result["undefined_acronyms"]
+				], spacing=6, run_spacing=6, wrap=True))
+
+			if active_missing:
+				gap_items.append(ft.Text(
+					f"Missing {result['source_label']} (tap to dismiss if you paraphrased it):",
+					size=12,
+					weight=ft.FontWeight.W_600,
+					color=danger_fg,
+				))
+				gap_items.append(ft.Row([
+					ft.Container(
+						content=ft.Text(
+							term if len(term) <= 64 else f"{term[:61]}...",
+							size=12,
+							weight=ft.FontWeight.W_600,
+							color=danger_fg,
+						),
+						tooltip=f"{term} — tap to mark as covered",
+						padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+						border_radius=16,
+						bgcolor=t.alpha(danger_fg, 0.12),
+						border=ft.Border.all(1, danger_fg),
+						ink=True,
+						on_click=lambda _, tm=term: toggle_missing_chip(tm),
+					)
+					for term in active_missing
+				], spacing=6, run_spacing=6, wrap=True))
+
+			if covered:
+				gap_items.append(ft.Text(f"Covered ({len(covered)})", size=12, weight=ft.FontWeight.W_600, color=success_fg))
+				gap_items.append(ft.Row([
+					ft.Container(
+						content=ft.Text(
+							term if len(term) <= 58 else f"{term[:55]}...",
+							size=11,
+							color=success_fg,
+						),
+						tooltip=term + (" (tap to restore flag)" if term.casefold() in cleared else ""),
+						padding=ft.Padding.symmetric(horizontal=9, vertical=4),
+						border_radius=14,
+						bgcolor=t.alpha(success_fg, 0.12),
+						border=ft.Border.all(1, success_fg if term.casefold() in cleared else t.alpha(success_fg, 0.4)),
+						ink=term.casefold() in cleared,
+						on_click=(lambda _, tm=term: toggle_missing_chip(tm)) if term.casefold() in cleared else None,
+					)
+					for term in covered
+				], spacing=6, run_spacing=6, wrap=True))
+		else:
+			gap_items.append(ft.Text(
+				f"Saved flags from last check ({len(sec.gap_flags)})",
+				size=14,
+				weight=ft.FontWeight.W_700,
+				color=warn_fg,
+			))
+			for flag_text in sec.gap_flags:
+				gap_items.append(ft.Text(f"• {flag_text}", size=12, color=paper_cfg["text"]))
+
+		controls.append(ft.Container(
+			content=ft.Column(gap_items, spacing=8),
+			width=card_width,
+			padding=ft.Padding.symmetric(horizontal=pad_x, vertical=16),
 			bgcolor=paper_cfg["bg"],
 			border_radius=14,
 			border=ft.Border.all(1, paper_cfg["border"]),

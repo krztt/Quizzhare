@@ -10,7 +10,7 @@ from typing import Any
 
 REVX_VERSION = 3
 HIGHLIGHT_COLORS = ("yellow", "green", "pink", "blue")
-SUPPORTED_REVIEW_MODES = ("page", "study", "cloze", "cornell", "cards")
+SUPPORTED_REVIEW_MODES = ("page", "study", "cloze", "cornell", "cards", "blurt", "feynman")
 POMODORO_PRESETS = {
 	"25/5": (25, 5),
 	"15/3": (15, 3),

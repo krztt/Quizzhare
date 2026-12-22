@@ -45,6 +45,7 @@ from components.study_modes import (
 	BlurtController,
 	ClozeController,
 	CornellController,
+	FeynmanController,
 	FlashcardsController,
 	PomodoroController,
 	open_pdf_export_dialog,
@@ -57,6 +58,7 @@ _MODE_META = [
 	("cornell", "Cornell Notes", ft.Icons.VIEW_COLUMN_OUTLINED),
 	("cards", "Flashcards", ft.Icons.STYLE_OUTLINED),
 	("blurt", "Blurting", ft.Icons.RECORD_VOICE_OVER_OUTLINED),
+	("feynman", "Feynman Mode", ft.Icons.SCHOOL_OUTLINED),
 ]
 _VALID_MODES = {mode_id for mode_id, _, _ in _MODE_META}
 
@@ -324,6 +326,7 @@ def build_view(
 	cornell_ctrl = CornellController()
 	cards_ctrl = FlashcardsController(page, material_id)
 	blurt_ctrl = BlurtController(page, material_id)
+	feynman_ctrl = FeynmanController(page, material_id)
 
 	# Preserve & restore page-level handlers cleanly
 	prev_on_resize = page.on_resize
@@ -534,6 +537,7 @@ def build_view(
 		render_token[0] += 1
 		pomodoro.dispose()
 		blurt_ctrl.dispose()
+		feynman_ctrl.dispose()
 		persist_progress()
 		page.on_resize = prev_on_resize
 		page.on_keyboard_event = prev_on_keyboard
@@ -997,6 +1001,8 @@ def build_view(
 			return
 		if view_mode[0] == "blurt" and mode != "blurt":
 			blurt_ctrl.stop_if_recording()
+		if view_mode[0] == "feynman" and mode != "feynman":
+			feynman_ctrl.stop_if_recording()
 		view_mode[0] = mode
 		if mode != "study":
 			edit_mode[0] = False
@@ -1013,6 +1019,7 @@ def build_view(
 			"cornell": "Cornell 3-zone notes: add cues on the left and summarize at the bottom.",
 			"cards": "Flashcards (FSRS): click card or press Space to flip, then rate 1–4.",
 			"blurt": "Blurting: write or speak what you recall, then check missing terms from the material.",
+			"feynman": "Feynman mode: explain the section in plain words, then check for jargon and gaps.",
 		}
 		set_status(mode_hints.get(mode, ""))
 		render_all()
@@ -1278,7 +1285,11 @@ def build_view(
 		else:
 			idx = document.sections.index(section) if section in document.sections else 0
 			current_page[0] = idx + 1
-		if line_id is not None and view_mode[0] in {"page", "cards", "blurt"}:
+		if line_id is not None and view_mode[0] in {"page", "cards", "blurt", "feynman"}:
+			if view_mode[0] == "blurt":
+				blurt_ctrl.stop_if_recording()
+			elif view_mode[0] == "feynman":
+				feynman_ctrl.stop_if_recording()
 			view_mode[0] = "study"
 		persist_progress()
 		render_all()
@@ -1653,7 +1664,7 @@ def build_view(
 				t.secondary_button("Annotate text", ft.Icons.EDIT_NOTE, lambda _: set_view_mode("study")),
 				pin_btn,
 			])
-		elif view_mode[0] in {"cloze", "cornell", "cards", "blurt"}:
+		elif view_mode[0] in {"cloze", "cornell", "cards", "blurt", "feynman"}:
 			if view_mode[0] != "cards":
 				items.extend([
 					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
@@ -2005,6 +2016,20 @@ def build_view(
 				paper_cfg,
 				font_size[0],
 				narrow[0],
+				on_refresh=render_content_only,
+				on_status=lambda msg: set_status(msg, update_now=True),
+				content_width=content_width,
+			)
+		elif view_mode[0] == "feynman":
+			workspace_panel.content = content_area
+			active_secs = [sec for _, sec in _active_study_sections()]
+			content_area.controls = feynman_ctrl.build(
+				document,
+				active_secs,
+				paper_cfg,
+				font_size[0],
+				narrow[0],
+				on_dirty=lambda: set_dirty(True, update_now=True),
 				on_refresh=render_content_only,
 				on_status=lambda msg: set_status(msg, update_now=True),
 				content_width=content_width,
