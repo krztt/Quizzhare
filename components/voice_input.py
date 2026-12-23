@@ -7,8 +7,12 @@ SAMPLE_RATE = 16000
 CHANNELS = 1
 SAMPLE_WIDTH_BYTES = 2  # int16
 MIN_RECORD_BYTES = int(SAMPLE_RATE * SAMPLE_WIDTH_BYTES * 0.4)  # ~0.4 s
+MAX_RECORD_SECONDS = 300  # auto-stop after 5 minutes
+MAX_RECORD_BYTES = int(SAMPLE_RATE * SAMPLE_WIDTH_BYTES * MAX_RECORD_SECONDS)
+REQUIRED_MODEL_FILES = ("model.bin", "config.json", "tokenizer.json")
+VOCAB_MODEL_FILES = ("vocabulary.txt", "vocabulary.json")
 
-DEFAULT_MODEL_NAME = os.environ.get("QUIZZHARE_WHISPER_MODEL", "small")
+DEFAULT_MODEL_NAME = os.environ.get("QUIZZHARE_WHISPER_MODEL", "").strip() or "small"
 MODELS_DIR = Path(__file__).parent.parent / "assets" / "models" / "whisper"
 
 _models: dict[tuple[str, str | None], Any] = {}
@@ -17,16 +21,32 @@ _transcribe_lock = threading.Lock()
 _import_hint_cache: dict[str, str] = {}
 
 
+def _model_dir_complete(model_dir: Path) -> bool:
+	"""Return True if model_dir holds a full Whisper model, not a partial download."""
+	if not model_dir.is_dir():
+		return False
+	for name in REQUIRED_MODEL_FILES:
+		if not (model_dir / name).is_file():
+			return False
+	return any((model_dir / name).is_file() for name in VOCAB_MODEL_FILES)
+
+
+def _has_complete_snapshot(snapshots: Path) -> bool:
+	if not snapshots.is_dir():
+		return False
+	return any(_model_dir_complete(child) for child in snapshots.iterdir() if child.is_dir())
+
+
 def _resolve_model_source(model_name: str = DEFAULT_MODEL_NAME) -> tuple[str | None, str | None]:
 	"""Return (model_path_or_id, download_root) if cached locally, else (None, None)."""
 	override = os.environ.get("QUIZZHARE_WHISPER_MODEL_PATH", "").strip()
 	if override:
 		override_path = Path(override)
-		if (override_path / "model.bin").exists():
+		if _model_dir_complete(override_path):
 			return str(override_path), None
 
 	direct_dir = MODELS_DIR / model_name
-	if (direct_dir / "model.bin").exists():
+	if _model_dir_complete(direct_dir):
 		return str(direct_dir), None
 
 	repo_slug = f"models--Systran--faster-whisper-{model_name}"
@@ -34,13 +54,18 @@ def _resolve_model_source(model_name: str = DEFAULT_MODEL_NAME) -> tuple[str | N
 	# Check Hugging Face cache layout under assets/models/whisper.
 	if MODELS_DIR.exists():
 		snapshots = MODELS_DIR / repo_slug / "snapshots"
-		if snapshots.is_dir() and any(snapshots.glob("*/model.bin")):
+		if _has_complete_snapshot(snapshots):
 			return model_name, str(MODELS_DIR)
 
 	# Check default Hugging Face user cache if present.
-	hf_home = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
+	hf_home_env = os.environ.get("HF_HOME", "").strip()
+	hf_home = (
+		Path(hf_home_env) / "hub"
+		if hf_home_env
+		else Path.home() / ".cache" / "huggingface" / "hub"
+	)
 	snapshots = hf_home / repo_slug / "snapshots"
-	if snapshots.is_dir() and any(snapshots.glob("*/model.bin")):
+	if _has_complete_snapshot(snapshots):
 		return model_name, None
 
 	return None, None
@@ -108,6 +133,8 @@ class OfflineVoiceRecorder:
 		self._stream = None
 		self._chunks: list[bytes] = []
 		self._recording = False
+		self._total_bytes = 0
+		self.limit_reached = False
 
 	@property
 	def is_recording(self) -> bool:
@@ -116,9 +143,43 @@ class OfflineVoiceRecorder:
 
 	def _on_audio(self, indata, frames, time_info, status):
 		data = bytes(indata)
+		reached_limit = False
 		with self._lock:
-			if self._recording:
+			if not self._recording:
+				return
+			remaining = MAX_RECORD_BYTES - self._total_bytes
+			if remaining <= 0:
+				self.limit_reached = True
+				reached_limit = True
+			else:
+				if len(data) > remaining:
+					data = data[:remaining]
+					self.limit_reached = True
+					reached_limit = True
 				self._chunks.append(data)
+				self._total_bytes += len(data)
+		if reached_limit:
+			threading.Thread(target=self._auto_stop, daemon=True).start()
+
+	def _auto_stop(self) -> None:
+		"""Stop capture after the recording cap is hit, without blocking the audio callback."""
+		try:
+			with self._stream_lock:
+				with self._lock:
+					self._recording = False
+					stream = self._stream
+					self._stream = None
+				if stream is not None:
+					try:
+						stream.stop()
+					except Exception:
+						pass
+					try:
+						stream.close()
+					except Exception:
+						pass
+		except Exception:
+			pass
 
 	def start(self) -> tuple[bool, str]:
 		ok, hint = voice_availability(self.model_name)
@@ -129,6 +190,8 @@ class OfflineVoiceRecorder:
 				if self._recording:
 					return True, "Already recording."
 				self._chunks = []
+				self._total_bytes = 0
+				self.limit_reached = False
 			try:
 				import sounddevice as sd
 

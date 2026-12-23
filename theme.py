@@ -50,6 +50,12 @@ PAPER_THEMES = {
         "border": "#E4E1D8",
         "dark": False,
         "note_bg": "#FFF4CC",
+        "primary_fg": "#2B46A8",
+        "success_fg": "#136F50",
+        "danger_fg": "#B4233C",
+        "warn_fg": "#8A5A00",
+        "input_bg": "#FFFFFF",
+        "input_border": "#D9D5C8",
     },
     "sepia": {
         "label": "Sepia",
@@ -59,6 +65,12 @@ PAPER_THEMES = {
         "border": SEPIA_BORDER,
         "dark": False,
         "note_bg": "#EFE1BE",
+        "primary_fg": "#2B46A8",
+        "success_fg": "#136F50",
+        "danger_fg": "#A32638",
+        "warn_fg": "#7A4E00",
+        "input_bg": "#FBF3E2",
+        "input_border": "#DECFA9",
     },
     "dark": {
         "label": "Dark",
@@ -68,6 +80,12 @@ PAPER_THEMES = {
         "border": DARK_PAPER_BORDER,
         "dark": True,
         "note_bg": "#252A3A",
+        "primary_fg": PRIMARY,
+        "success_fg": SUCCESS,
+        "danger_fg": DANGER,
+        "warn_fg": WARN,
+        "input_bg": RAISED,
+        "input_border": LINE,
     },
 }
 # Each course gets its own accent so the grid is easy to scan.

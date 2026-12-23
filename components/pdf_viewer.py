@@ -1,6 +1,7 @@
 import asyncio
 from difflib import SequenceMatcher
 from pathlib import Path
+import re
 import sys
 
 import flet as ft
@@ -589,7 +590,7 @@ def build_view(
 	# ── Save & reload ──────────────────────────────────────────────────────
 	def _write_reviewer_to_disk(on_success=None):
 		nonlocal reviewer_path, has_target_path
-		document.title = (title_field.value or "").strip() or document.title
+		document.title = (title_field.value or "").strip() or (document.title or "").strip() or "Untitled reviewer"
 		for section in document.sections:
 			section.ensure_line_ids()
 			id_to_text = dict(zip(section.line_ids, section.content))
@@ -670,7 +671,12 @@ def build_view(
 		current_page[0] = max(1, min(current_page[0], _max_pages()))
 		pending_selection.clear()
 		expanded_partial_ids.clear()
-		cards_ctrl._last_card_count = -1
+		content_field_refs.clear()
+		cards_ctrl.reset()
+		feynman_ctrl.reset()
+		blurt_ctrl.reset()
+		cloze_ctrl.reset()
+		cornell_ctrl.reset()
 		set_dirty(False)
 		if edit_mode[0]:
 			capture_edit_baselines()
@@ -700,7 +706,9 @@ def build_view(
 		))
 
 	def on_title_change(event):
-		document.title = event.control.value
+		value = (event.control.value or "").strip()
+		if value:
+			document.title = value
 		set_dirty(True, update_now=True)
 
 	title_field.on_change = on_title_change
@@ -710,15 +718,13 @@ def build_view(
 		search_query[0] = query
 		search_matches.clear()
 		search_index[0] = 0
-		needle = query.strip().casefold()
+		needle = query.strip()
 		if needle:
+			pattern = re.compile(re.escape(needle), re.IGNORECASE)
 			for section in document.sections:
 				for line_idx, line in enumerate(section.content):
-					hay = line.casefold()
-					pos = hay.find(needle)
-					while pos >= 0:
-						search_matches.append((section, line_idx, pos, pos + len(needle)))
-						pos = hay.find(needle, pos + max(1, len(needle)))
+					for match in pattern.finditer(line):
+						search_matches.append((section, line_idx, match.start(), match.end()))
 		if search_matches:
 			search_count_label.value = f"1 of {len(search_matches)}"
 			if jump:
@@ -1286,6 +1292,7 @@ def build_view(
 				document.sections.remove(section)
 			content_field_refs.pop(id(section), None)
 			section_edit_baselines.pop(id(section), None)
+			pending_selection.clear()
 			set_dirty(True)
 			refresh_badge()
 			set_status(f"Deleted section: {section.heading}.")
@@ -1316,6 +1323,9 @@ def build_view(
 		else:
 			idx = document.sections.index(section) if section in document.sections else 0
 			current_page[0] = idx + 1
+		feynman_ctrl.section_id = section.id
+		if blurt_ctrl.scope_id != "__all__":
+			blurt_ctrl.scope_id = section.id
 		if line_id is not None and view_mode[0] in {"page", "cards", "blurt", "feynman"}:
 			if view_mode[0] == "blurt":
 				blurt_ctrl.stop_if_recording()

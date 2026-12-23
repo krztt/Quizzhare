@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 from datetime import datetime
+import os
 from pathlib import Path
 import random
 import re
+import tempfile
 
 from file_handler import DocumentSection, HighlightEntry, ParsedDocument, sanitize_filename
 
@@ -577,9 +579,16 @@ def _render_cornell(pdf, document: ParsedDocument, options: PdfExportOptions):
 					note_lines.append((wl, fill_rgb, accent_rgb))
 				if options.include_notes:
 					for entry in entries:
-						if entry.note.strip() and entry.is_full_line:
-							for nl in pdf.wrap_lines(f"  Note: {entry.note.strip()}", notes_w - 7):
-								note_lines.append((nl, None, None))
+						note = entry.note.strip()
+						if not note:
+							continue
+						snippet = (entry.quote or "").strip()
+						if not entry.is_full_line and snippet:
+							note_text = f"  Note ({snippet[:40]}): {note}"
+						else:
+							note_text = f"  Note: {note}"
+						for nl in pdf.wrap_lines(note_text, notes_w - 7):
+							note_lines.append((nl, None, None))
 
 		cue_idx = 0
 		note_idx = 0
@@ -1064,7 +1073,18 @@ def export_study_pdf(
 	if target.suffix.lower() != ".pdf":
 		target = target.with_name(f"{sanitize_filename(target.stem, 'study_guide')}.pdf")
 	target.parent.mkdir(parents=True, exist_ok=True)
-	tmp_path = target.with_suffix(".pdf.tmp")
-	pdf.output(str(tmp_path))
-	tmp_path.replace(target)
+	tmp_path: Path | None = None
+	try:
+		with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as tmp_file:
+			tmp_path = Path(tmp_file.name)
+		pdf.output(str(tmp_path))
+		os.replace(tmp_path, target)
+		tmp_path = None
+	except Exception:
+		if tmp_path is not None:
+			try:
+				tmp_path.unlink()
+			except OSError:
+				pass
+		raise
 	return target

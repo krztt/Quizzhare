@@ -12,6 +12,11 @@ _STOPWORDS = frozenset({
 	"most", "some", "many", "much", "each", "other", "only", "very", "used", "using",
 	"use", "one", "two", "three", "like", "just", "being", "both", "all", "any",
 	"its", "your", "our", "you", "does", "did", "done", "per", "via",
+	"is", "in", "of", "to", "on", "at", "by", "as", "or", "an", "it",
+	"ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii",
+	"xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx",
+	"ok", "am", "pm", "no", "vs", "ph", "us", "uk",
+	"sa", "ng", "na", "ni", "si", "ba", "pa", "po",
 	"ang", "mga", "ito", "iyan", "iyon", "pero", "kung", "dahil", "para", "kaya",
 	"din", "rin", "lang", "lamang", "naman", "yung", "ung", "pag", "kapag", "may",
 	"meron", "wala", "hindi", "ako", "ikaw", "siya", "kami", "tayo", "kayo", "sila",
@@ -43,8 +48,10 @@ def _section_lines(section: Any) -> list[str]:
 	return [str(line).strip() for line in (raw or []) if str(line).strip()]
 
 
-def _normalize(text: str) -> str:
-	cleaned = _FILLER_RE.sub(" ", text or "")
+def _normalize(text: str, *, strip_fillers: bool = False) -> str:
+	cleaned = text or ""
+	if strip_fillers:
+		cleaned = _FILLER_RE.sub(" ", cleaned)
 	return re.sub(r"\s+", " ", cleaned.strip().casefold())
 
 
@@ -118,7 +125,7 @@ def extract_blurt_targets(sections_or_one: Any, max_keywords: int = 14) -> tuple
 def find_missing_terms(blurt_text: str, sections_or_one: Any, max_keywords: int = 14) -> dict[str, Any]:
 	"""Compare blurt text against section highlights/key terms without assigning a grade."""
 	targets, source_label = extract_blurt_targets(sections_or_one, max_keywords=max_keywords)
-	haystack_norm = _normalize(blurt_text)
+	haystack_norm = _normalize(blurt_text, strip_fillers=True)
 	haystack_tokens = set(_WORD_RE.findall(haystack_norm))
 
 	covered: list[str] = []
@@ -168,12 +175,9 @@ def find_term_spans(line: str, terms: list[str]) -> list[tuple[int, int]]:
 			for match in pat.finditer(line):
 				raw_spans.append((match.start(), match.end()))
 		else:
-			low_line = line.casefold()
-			low_term = clean.casefold()
-			pos = low_line.find(low_term)
-			while pos >= 0:
-				raw_spans.append((pos, pos + len(clean)))
-				pos = low_line.find(low_term, pos + max(1, len(low_term)))
+			pattern = rf"(?<!\w){re.escape(clean)}(?!\w)"
+			for match in re.finditer(pattern, line, flags=re.IGNORECASE):
+				raw_spans.append((match.start(), match.end()))
 
 	if not raw_spans:
 		return []
@@ -196,11 +200,33 @@ _NON_JARGON_CAPS = frozenset({
 })
 
 
+def _initials_match(acronym: str, before_text: str) -> bool:
+	"""Return True if the words right before the acronym spell it out."""
+	words = re.findall(r"[A-Za-z][A-Za-z0-9-]*", before_text)[-len(acronym):]
+	if len(words) < len(acronym):
+		return False
+	return "".join(word[0].upper() for word in words) == acronym.upper()
+
+
 def _is_acronym_defined(acronym: str, text: str) -> bool:
-	"""Return True if acronym is paired with a parenthetical expansion either way."""
-	after_pat = re.compile(rf"\b{re.escape(acronym)}\s*\([^)]{{3,}}\)")
-	inside_pat = re.compile(rf"\([^)]*\b{re.escape(acronym)}\b[^)]*\)")
-	return bool(after_pat.search(text) or inside_pat.search(text))
+	"""Return True if acronym is paired with a real expansion."""
+	esc = re.escape(acronym)
+	after_pat = re.compile(rf"\b{esc}\s*\([^)]{{3,}}\)")
+	if after_pat.search(text):
+		return True
+	# Parenthetical must hold a definition delimiter: (SQL: ...), (SQL — ...), (SQL stands for ...).
+	delim_pat = re.compile(
+		rf"\([^)]*(?:\b{esc}\b\s*(?::|[-–—]|stands for\b|means\b)|(?:[:–—-]|stands for\b)\s*\b{esc}\b)[^)]*\)",
+		re.IGNORECASE,
+	)
+	if delim_pat.search(text):
+		return True
+	# Or the words right before the acronym spell it out: Structured Query Language (SQL).
+	bare_pat = re.compile(rf"\([^)]*\b{esc}\b[^)]*\)")
+	for match in bare_pat.finditer(text):
+		if _initials_match(acronym, text[:match.start()]):
+			return True
+	return False
 
 
 def detect_feynman_gaps(
@@ -242,7 +268,7 @@ def detect_feynman_gaps(
 	if raw != raw.upper():
 		seen_acr: set[str] = set()
 		for acr in _ACRONYM_RE.findall(raw):
-			if acr in _NON_JARGON_CAPS or acr in seen_acr:
+			if acr in _NON_JARGON_CAPS or acr.casefold() in _STOPWORDS or acr in seen_acr:
 				continue
 			seen_acr.add(acr)
 			if not _is_acronym_defined(acr, raw):

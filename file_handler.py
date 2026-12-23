@@ -24,10 +24,24 @@ def new_id(prefix: str) -> str:
 	return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
+_WIN_RESERVED = frozenset(
+	{"CON", "PRN", "AUX", "NUL"}
+	| {f"COM{i}" for i in range(1, 10)}
+	| {f"LPT{i}" for i in range(1, 10)}
+)
+
+
 def sanitize_filename(name: str, fallback: str = "Untitled") -> str:
 	"""Strip filesystem-unsafe characters from a display title."""
-	cleaned = re.sub(r'[<>:"/\\|?*]+', "-", (name or "").strip()).strip(" .")
-	return cleaned or fallback
+	text = re.sub(r"[\x00-\x1f]+", "", (name or "").strip())
+	cleaned = re.sub(r'[<>:"/\\|?*]+', "-", text).strip(" .")
+	if not cleaned:
+		return fallback
+	stem, suffix = Path(cleaned).stem.rstrip(". "), Path(cleaned).suffix
+	if stem.upper() in _WIN_RESERVED:
+		stem = f"_{stem}"
+	stem = stem[:100].rstrip(". ") or "file"
+	return f"{stem}{suffix}"
 
 
 def unique_file_path(directory: Path, title: str, suffix: str, fallback: str = "Untitled") -> Path:
@@ -441,13 +455,15 @@ def resolve_source_pdf(file_path: str, reviewer_path: Path, document: ParsedDocu
 		candidates.append(reviewer_path.with_suffix(".pdf"))
 	if document and document.source_pdf:
 		hint = Path(document.source_pdf)
-		candidates.append(hint)
 		if reviewer_path:
 			candidates.append(reviewer_path.parent / hint.name)
+			if not hint.is_absolute():
+				candidates.append(reviewer_path.parent / hint)
 			candidates.append(reviewer_path.parent.parent / "imports" / hint.name)
 			candidates.append(reviewer_path.parent.parent / "exports" / hint.name)
+		candidates.append(hint)
 	for candidate in candidates:
-		if candidate.suffix.lower() == ".pdf" and candidate.exists():
+		if candidate.suffix.lower() == ".pdf" and candidate.is_file():
 			return candidate
 	return None
 

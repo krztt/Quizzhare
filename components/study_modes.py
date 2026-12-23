@@ -370,8 +370,10 @@ class PomodoroController:
 			self.focus_minutes, self.break_minutes = POMODORO_PRESETS[preset_name]
 		else:
 			self.preset_name = "Custom"
-			self.focus_minutes = max(1, min(180, int(focus_minutes or 25)))
-			self.break_minutes = max(1, min(60, int(break_minutes or 5)))
+			focus = 25 if focus_minutes is None else max(1, min(180, int(focus_minutes)))
+			brk = 5 if break_minutes is None else max(1, min(60, int(break_minutes)))
+			self.focus_minutes = focus
+			self.break_minutes = brk
 		self.phase = "focus"
 		self.running = False
 		self._end_time = None
@@ -569,6 +571,10 @@ class ClozeController:
 		self.grades: dict[str, bool] = {}
 		self.show_hints = True
 
+	def reset(self):
+		self.revealed_ids.clear()
+		self.grades.clear()
+
 	def build(
 		self,
 		sections: list[DocumentSection],
@@ -581,6 +587,10 @@ class ClozeController:
 		content_width: int = 1020,
 	) -> list[ft.Control]:
 		is_dark = paper_cfg["dark"]
+		primary_fg = paper_cfg.get("primary_fg", t.PRIMARY)
+		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
+		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
+		warn_fg = paper_cfg.get("warn_fg", t.WARN)
 		card_width = min(860, max(280, content_width))
 		all_entries: list[HighlightEntry] = []
 		for sec in sections:
@@ -696,7 +706,7 @@ class ClozeController:
 							mask_len = max(5, min(14, len(line[p_entry.start:p_entry.end].strip())))
 							hint_suffix = f" ({p_entry.note.strip()[:22]})" if self.show_hints and p_entry.note.strip() else ""
 							row_items.append(ft.Container(
-								content=ft.Text(f"{'•' * mask_len}{hint_suffix}", size=max(12, font_size - 1), weight=ft.FontWeight.W_600, color=accent),
+								content=ft.Text(f"{'•' * mask_len}{hint_suffix}", size=max(12, font_size - 1), weight=ft.FontWeight.W_600, color=warn_fg),
 								padding=ft.Padding.symmetric(horizontal=8, vertical=2),
 								border_radius=6,
 								bgcolor=t.alpha(accent, 0.16 if is_dark else 0.22),
@@ -736,7 +746,7 @@ class ClozeController:
 							content=ft.Row([
 								ft.Icon(ft.Icons.LOCK_OUTLINE, size=16, color=accent),
 								ft.Text(prompt, size=13, color=paper_cfg["text"], italic=True, expand=True),
-								ft.Text("Reveal", size=12, weight=ft.FontWeight.W_700, color=accent),
+								ft.Text("Reveal", size=12, weight=ft.FontWeight.W_700, color=warn_fg),
 							], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 							padding=ft.Padding.symmetric(horizontal=12, vertical=10),
 							border_radius=8,
@@ -762,6 +772,10 @@ class ClozeController:
 
 	def _grade_controls(self, entry: HighlightEntry, accent: str, paper_cfg: dict, on_refresh) -> ft.Container:
 		grade = self.grades.get(entry.id)
+		is_dark = paper_cfg["dark"]
+		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
+		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
+		graded_text = "#0E1226" if is_dark else "#FFFFFF"
 
 		def grade_entry(passed: bool):
 			self.grades[entry.id] = passed
@@ -776,18 +790,18 @@ class ClozeController:
 					color=paper_cfg["muted"],
 				),
 				ft.Container(
-					content=ft.Text("Got it", size=11, weight=ft.FontWeight.W_600, color=t.TEXT if grade is True else t.SUCCESS),
+					content=ft.Text("Got it", size=11, weight=ft.FontWeight.W_600, color=graded_text if grade is True else success_fg),
 					padding=ft.Padding.symmetric(horizontal=8, vertical=3),
 					border_radius=6,
-					bgcolor=t.SUCCESS if grade is True else t.SUCCESS_SOFT,
+					bgcolor=success_fg if grade is True else t.alpha(success_fg, 0.14),
 					ink=True,
 					on_click=lambda _: grade_entry(True),
 				),
 				ft.Container(
-					content=ft.Text("Missed", size=11, weight=ft.FontWeight.W_600, color=t.TEXT if grade is False else t.DANGER),
+					content=ft.Text("Missed", size=11, weight=ft.FontWeight.W_600, color=graded_text if grade is False else danger_fg),
 					padding=ft.Padding.symmetric(horizontal=8, vertical=3),
 					border_radius=6,
-					bgcolor=t.DANGER if grade is False else t.DANGER_SOFT,
+					bgcolor=danger_fg if grade is False else t.alpha(danger_fg, 0.14),
 					ink=True,
 					on_click=lambda _: grade_entry(False),
 				),
@@ -812,6 +826,10 @@ class CornellController:
 		self.peeked_section_ids: set[str] = set()
 		self._cue_inputs: dict[str, ft.TextField] = {}
 
+	def reset(self):
+		self.peeked_section_ids.clear()
+		self._cue_inputs.clear()
+
 	def build(
 		self,
 		document: ParsedDocument,
@@ -826,6 +844,9 @@ class CornellController:
 		content_width: int = 1020,
 	) -> list[ft.Control]:
 		is_dark = paper_cfg["dark"]
+		primary_fg = paper_cfg.get("primary_fg", t.PRIMARY)
+		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
+		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
 		card_width = min(1020, max(280, content_width))
 		zone_width = card_width - (28 if narrow else 0)
 
@@ -905,22 +926,29 @@ class CornellController:
 
 		for section in sections:
 			section.ensure_line_ids()
-			cue_input = t.text_field(
-				"Add cue / question...",
+			cue_input = ft.TextField(
+				label="Add cue / question...",
 				dense=True,
 				expand=True,
+				filled=True,
+				bgcolor=paper_cfg.get("input_bg", paper_cfg["note_bg"]),
+				color=paper_cfg["text"],
+				border_color=paper_cfg.get("input_border", paper_cfg["border"]),
+				focused_border_color=primary_fg,
+				label_style=ft.TextStyle(color=paper_cfg["muted"]),
+				border_radius=10,
 				on_submit=lambda e, s=section: add_cue(s, e.control.value),
 			)
 			self._cue_inputs[section.id] = cue_input
 
 			cue_items: list[ft.Control] = [
 				ft.Row([
-					ft.Text("CUES / QUESTIONS", size=11, weight=ft.FontWeight.W_700, color=t.PRIMARY, expand=True),
+					ft.Text("CUES / QUESTIONS", size=11, weight=ft.FontWeight.W_700, color=primary_fg, expand=True),
 					ft.IconButton(
 						ft.Icons.AUTO_AWESOME,
 						tooltip="Auto-generate cues from highlights",
 						icon_size=16,
-						icon_color=t.PRIMARY,
+						icon_color=primary_fg,
 						on_click=lambda _, s=section: auto_cues(s),
 					),
 				], spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -940,14 +968,14 @@ class CornellController:
 							ft.Icons.STYLE_OUTLINED,
 							tooltip="Turn cue into flashcard",
 							icon_size=15,
-							icon_color=t.SUCCESS,
+							icon_color=success_fg,
 							on_click=lambda _, s=section, q=cue_text: cue_to_card(s, q),
 						),
 						ft.IconButton(
 							ft.Icons.CLOSE,
 							tooltip="Remove cue",
 							icon_size=15,
-							icon_color=t.DANGER,
+							icon_color=danger_fg,
 							on_click=lambda _, s=section, i=idx: remove_cue(s, i),
 						),
 					], spacing=2, vertical_alignment=ft.CrossAxisAlignment.START),
@@ -985,7 +1013,7 @@ class CornellController:
 			else:
 				note_lines: list[ft.Control] = [
 					ft.Row([
-						ft.Text("NOTES", size=11, weight=ft.FontWeight.W_700, color=t.PRIMARY, expand=True),
+						ft.Text("NOTES", size=11, weight=ft.FontWeight.W_700, color=primary_fg, expand=True),
 						*(
 							[t.ghost_button("Cover again", ft.Icons.VISIBILITY_OFF, lambda _, sid=section.id: (self.peeked_section_ids.discard(sid), on_refresh()))]
 							if self.cover_notes
@@ -1087,6 +1115,10 @@ class FlashcardsController:
 		self._loaded = False
 		self._last_card_count = -1
 		self._last_card_sig: tuple[str, ...] = ()
+
+	def reset(self):
+		self._last_card_count = -1
+		self._last_card_sig = ()
 
 	def _load_srs(self):
 		if self.material_id is not None and not self._loaded:
@@ -1408,15 +1440,24 @@ class FlashcardsController:
 		card = self.queue[self.queue_index]
 		rec = self.srs_map.get(card.id)
 		m_label = srs_engine.mastery_label(rec)
-		m_color = _MASTERY_COLORS.get(m_label, t.MUTED)
+		paper_mastery_colors = {
+			"New": paper_cfg["muted"],
+			"Learning": paper_cfg.get("warn_fg", t.WARN),
+			"Reviewing": paper_cfg.get("primary_fg", t.PRIMARY),
+			"Mastered": paper_cfg.get("success_fg", t.SUCCESS),
+		}
+		m_color = paper_mastery_colors.get(m_label, paper_cfg["muted"])
 		progress_val = self.queue_index / max(1, len(self.queue))
 
 		meta_pills: list[ft.Control] = [
-			t.pill("BACK" if self.show_back else "FRONT", t.SUCCESS if self.show_back else t.PRIMARY),
+			t.pill(
+				"BACK" if self.show_back else "FRONT",
+				paper_cfg.get("success_fg", t.SUCCESS) if self.show_back else paper_cfg.get("primary_fg", t.PRIMARY),
+			),
 			t.pill(m_label, m_color),
 		]
 		for tag in card.tags[:2]:
-			meta_pills.append(t.pill(tag, t.MUTED))
+			meta_pills.append(t.pill(tag, paper_cfg["muted"]))
 
 		flashcard_face = ft.Container(
 			content=ft.Column([
@@ -1548,6 +1589,9 @@ class BlurtController:
 		self._disposed = True
 		self.stop_if_recording()
 
+	def reset(self) -> None:
+		self._reset_session(clear_text=False)
+
 	def _reset_session(self, clear_text: bool = False):
 		self.revealed = False
 		self.missing_terms = []
@@ -1678,10 +1722,10 @@ class BlurtController:
 			return [t.empty_state(ft.Icons.RECORD_VOICE_OVER_OUTLINED, "No content to blurt", "Add notes in Study mode first.")]
 
 		is_dark = paper_cfg["dark"]
-		primary_fg = t.PRIMARY if is_dark else "#2B46A8"
-		success_fg = t.SUCCESS if is_dark else "#136F50"
-		danger_fg = t.DANGER if is_dark else "#B4233C"
-		warn_fg = t.WARN if is_dark else "#8A5A00"
+		primary_fg = paper_cfg.get("primary_fg", t.PRIMARY)
+		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
+		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
+		warn_fg = paper_cfg.get("warn_fg", t.WARN)
 
 		def _paper_ghost_btn(label: str, icon, on_click, disabled: bool = False) -> ft.TextButton:
 			return ft.TextButton(
@@ -1798,6 +1842,8 @@ class BlurtController:
 					self._used_voice = True
 					lang_tag = f" ({detected})" if detected else ""
 					self.voice_note = f"Added transcript{lang_tag}. Edit anything before checking — audio discarded."
+				if self._recorder.limit_reached:
+					self.voice_note = f"{self.voice_note} Recording stopped at the length cap."
 				on_status(self.voice_note)
 				on_refresh()
 
@@ -2140,6 +2186,10 @@ class FeynmanController:
 		self._disposed = True
 		self.stop_if_recording()
 
+	def reset(self) -> None:
+		self._last_results.clear()
+		self._cleared_missing.clear()
+
 	def _sync_gap_flags(self, sec: DocumentSection, result: dict[str, Any], cleared: set[str]) -> None:
 		active_missing = [m for m in result["missing_concepts"] if m.casefold() not in cleared]
 		updated_flags = [
@@ -2173,13 +2223,14 @@ class FeynmanController:
 		sec = self._resolve_section(all_sections, active_sections)
 		if sec is None:
 			return []
-		self.section_id = sec.id
+		if self.section_id is None or self.section_id not in {s.id for s in all_sections}:
+			self.section_id = sec.id
 
 		is_dark = paper_cfg["dark"]
-		primary_fg = t.PRIMARY if is_dark else "#2B46A8"
-		success_fg = t.SUCCESS if is_dark else "#136F50"
-		danger_fg = t.DANGER if is_dark else "#B4233C"
-		warn_fg = t.WARN if is_dark else "#8A5A00"
+		primary_fg = paper_cfg.get("primary_fg", t.PRIMARY)
+		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
+		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
+		warn_fg = paper_cfg.get("warn_fg", t.WARN)
 
 		def _paper_ghost_btn(label: str, icon, on_click, disabled: bool = False) -> ft.TextButton:
 			return ft.TextButton(
@@ -2338,6 +2389,8 @@ class FeynmanController:
 					on_dirty()
 					lang_tag = f" ({detected})" if detected else ""
 					self.voice_note = f"Added transcript{lang_tag}. Edit anything or click Check gaps — no audio saved."
+				if self._recorder.limit_reached:
+					self.voice_note = f"{self.voice_note} Recording stopped at the length cap."
 				on_status(self.voice_note)
 				on_refresh()
 

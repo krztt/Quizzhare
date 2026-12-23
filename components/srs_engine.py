@@ -213,7 +213,8 @@ def _is_learning_state(fsrs_mod, card_obj) -> bool:
 
 def review_card_state(record: dict | None, rating_key: str, now: datetime | None = None) -> dict:
 	"""Apply a rating ('again'|'hard'|'good'|'easy') and return a DB-ready SRS record."""
-	key = rating_key.lower() if rating_key in RATING_KEYS else "good"
+	normalized_key = (rating_key or "").strip().lower()
+	key = normalized_key if normalized_key in RATING_KEYS else "good"
 	ref_now = now or utc_now()
 	if ref_now.tzinfo is None:
 		ref_now = ref_now.replace(tzinfo=timezone.utc)
