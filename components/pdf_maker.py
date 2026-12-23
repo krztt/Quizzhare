@@ -244,27 +244,29 @@ def _build_pdf_class():
 		def header(self):
 			if self.page_no() == 1 or self.suppress_running_header:
 				return
-			self.use_font("", 8)
-			self.set_text_color(*_MUTED_RGB)
-			label = f"{self.doc_title}  |  {self.strategy_label}"
-			self.set_xy(self.l_margin, 7)
-			self.cell(self.usable_width(), 4, self.txt(label[:105]), align="L")
-			self.set_draw_color(*_BORDER_RGB)
-			self.set_line_width(0.2)
-			self.line(self.l_margin, 12, self.w - self.r_margin, 12)
-			self.set_y(15)
+			with self.local_context():
+				self.use_font("", 8)
+				self.set_text_color(*_MUTED_RGB)
+				label = f"{self.doc_title}  |  {self.strategy_label}"
+				self.set_xy(self.l_margin, 7)
+				self.cell(self.usable_width(), 4, self.txt(label[:105]), align="L")
+				self.set_draw_color(*_BORDER_RGB)
+				self.set_line_width(0.2)
+				self.line(self.l_margin, 12, self.w - self.r_margin, 12)
+				self.set_y(15)
 
 		def footer(self):
 			if not self.options.include_page_numbers:
 				return
-			self.set_y(-11)
-			self.use_font("", 8)
-			self.set_text_color(*_MUTED_RGB)
-			self.set_draw_color(*_BORDER_RGB)
-			self.set_line_width(0.2)
-			self.line(self.l_margin, self.h - 12.5, self.w - self.r_margin, self.h - 12.5)
-			self.cell(self.usable_width() / 2, 5, self.txt("Generated with Quizzhare"), align="L")
-			self.cell(self.usable_width() / 2, 5, self.txt(f"Page {self.page_no()} of {{nb}}"), align="R")
+			with self.local_context():
+				self.set_y(-11)
+				self.use_font("", 8)
+				self.set_text_color(*_MUTED_RGB)
+				self.set_draw_color(*_BORDER_RGB)
+				self.set_line_width(0.2)
+				self.line(self.l_margin, self.h - 12.5, self.w - self.r_margin, self.h - 12.5)
+				self.cell(self.usable_width() / 2, 5, self.txt("Generated with Quizzhare"), align="L")
+				self.cell(self.usable_width() / 2, 5, self.txt(f"Page {self.page_no()} of {{nb}}"), align="R")
 
 		def draw_banner(self, subtitle: str, meta_items: list[str]):
 			x = self.l_margin
@@ -768,12 +770,12 @@ def _render_cloze(pdf, document: ParsedDocument, options: PdfExportOptions):
 			if not entries:
 				rendered_lines.append((line.strip(), False))
 				continue
-			redacted, added, is_full = _build_cloze_line(line.strip(), entries, next_num, section.heading)
+			redacted, added, is_full = _build_cloze_line(line, entries, next_num, section.heading)
 			if added:
 				has_blanks = True
 				next_num += len(added)
 				all_answers.extend(added)
-			rendered_lines.append((redacted, is_full))
+			rendered_lines.append((redacted if added else line.strip(), is_full))
 		if has_blanks:
 			section_blocks.append((section.heading, rendered_lines))
 

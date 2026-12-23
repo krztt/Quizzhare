@@ -2,6 +2,7 @@ import io
 import json
 import re
 import shutil
+import tempfile
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -42,6 +43,21 @@ def unique_file_path(directory: Path, title: str, suffix: str, fallback: str = "
 	return candidate
 
 
+def _unique_destination(dest_dir: Path, filename: str, has_companion: bool) -> Path:
+	"""Return a free destination path whose .revx sidecar slot is also free."""
+	dest_dir.mkdir(parents=True, exist_ok=True)
+	base = Path(filename)
+	stem, suffix = base.stem, base.suffix
+	counter = 1
+	while True:
+		name = f"{stem}{suffix}" if counter == 1 else f"{stem}-{counter}{suffix}"
+		candidate = dest_dir / name
+		companion_free = not candidate.with_suffix(".revx").exists()
+		if not candidate.exists() and companion_free:
+			return candidate
+		counter += 1
+
+
 def copy_into_storage(
 	source_path: str,
 	target_dir: Path,
@@ -53,25 +69,40 @@ def copy_into_storage(
 	root = (managed_root or target_dir).resolve()
 	if source.is_relative_to(root):
 		return source
-	destination = unique_file_path(
-		target_dir,
-		title or source.stem,
-		source.suffix.lower(),
-		fallback=source.stem or "Imported",
-	)
+	suffix = source.suffix.lower()
+	stem = sanitize_filename(title or source.stem, fallback=source.stem or "Imported")
+	destination = _unique_destination(target_dir, f"{stem}{suffix}", suffix == ".pdf")
 	shutil.copy2(source, destination)
-	if source.suffix.lower() == ".pdf":
+	if suffix == ".pdf":
 		companion = source.with_suffix(".revx")
 		if companion.exists():
-			shutil.copy2(companion, destination.with_suffix(".revx"))
+			companion_dest = destination.with_suffix(".revx")
+			shutil.copy2(companion, companion_dest)
 	return destination
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
 	path.parent.mkdir(parents=True, exist_ok=True)
-	tmp_path = path.with_suffix(path.suffix + ".tmp")
-	tmp_path.write_text(text, encoding="utf-8")
-	tmp_path.replace(path)
+	tmp_path: Path | None = None
+	try:
+		with tempfile.NamedTemporaryFile(
+			"w",
+			encoding="utf-8",
+			dir=path.parent,
+			prefix=f".{path.name}.",
+			suffix=".tmp",
+			delete=False,
+		) as handle:
+			tmp_path = Path(handle.name)
+			handle.write(text)
+		tmp_path.replace(path)
+	except Exception:
+		if tmp_path is not None:
+			try:
+				tmp_path.unlink(missing_ok=True)
+			except OSError:
+				pass
+		raise
 
 
 def extract_page_paragraphs(page_text: str) -> list[str]:
@@ -414,6 +445,7 @@ def resolve_source_pdf(file_path: str, reviewer_path: Path, document: ParsedDocu
 		if reviewer_path:
 			candidates.append(reviewer_path.parent / hint.name)
 			candidates.append(reviewer_path.parent.parent / "imports" / hint.name)
+			candidates.append(reviewer_path.parent.parent / "exports" / hint.name)
 	for candidate in candidates:
 		if candidate.suffix.lower() == ".pdf" and candidate.exists():
 			return candidate
@@ -437,10 +469,15 @@ def validate_question_dict(question: Any, index: int = 1) -> dict:
 		raise ValueError(f"Question {index} needs an answer.")
 	answer = raw_answer.strip()
 	normalized: dict[str, Any] = {
+		key: value
+		for key, value in question.items()
+		if key not in {"type", "question", "answer", "options"}
+	}
+	normalized.update({
 		"type": question_type,
 		"question": question_text.strip(),
 		"answer": answer,
-	}
+	})
 	if question_type == "multiple_choice":
 		raw_options = question.get("options")
 		if not isinstance(raw_options, list):
@@ -464,10 +501,10 @@ def parse_quiz(file_path: str) -> dict:
 	except json.JSONDecodeError as error:
 		raise ValueError(f"Invalid quiz JSON in {path.name}: {error.msg}") from error
 
+	if isinstance(data, list):
+		data = {"title": path.stem, "questions": data}
 	if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
 		raise ValueError("A quiz must contain a questions list.")
-	if not data["questions"]:
-		raise ValueError("A quiz must contain at least one question.")
 
 	data["questions"] = [
 		validate_question_dict(question, index)
@@ -482,8 +519,6 @@ def save_quiz(title: str, questions: list[dict], file_path: str) -> str:
 	clean_title = (title or "").strip()
 	if not clean_title:
 		raise ValueError("Add a quiz title.")
-	if not questions:
-		raise ValueError("Add at least one question.")
 	validated = [validate_question_dict(q, i) for i, q in enumerate(questions, start=1)]
 	path = Path(file_path)
 	_atomic_write_text(
@@ -673,7 +708,6 @@ def _parse_json_document(path: Path) -> ParsedDocument:
 		return _parse_revx_v2_or_v3(path, data)
 
 	# Legacy v1 .revx / generic JSON -> migrate cleanly into v3
-	sections = _organize_value(data)
 	if isinstance(data, dict) and isinstance(data.get("sections"), list):
 		sections = []
 		for index, section_data in enumerate(data["sections"], start=1):
@@ -754,6 +788,8 @@ def _parse_json_document(path: Path) -> ParsedDocument:
 			sections.append(section)
 		if not sections:
 			sections = [DocumentSection("Content", ["Empty reviewer"])]
+	else:
+		sections = _organize_value(data)
 
 	title = str(data.get("title", path.stem)) if isinstance(data, dict) else path.stem
 	parsed = ParsedDocument(title, path.suffix.upper().lstrip("."), sections, source_path=str(path))
@@ -764,28 +800,34 @@ def _parse_json_document(path: Path) -> ParsedDocument:
 def _parse_pdf_document(path: Path) -> ParsedDocument:
 	page_texts: list[str] = []
 	try:
-		with _PDF_RENDER_LOCK:
-			import pypdfium2 as pdfium
-
-			pdf = pdfium.PdfDocument(str(path))
-			try:
-				for index in range(len(pdf)):
-					page = pdf[index]
-					textpage = page.get_textpage()
-					try:
-						page_texts.append(textpage.get_text_range() or "")
-					finally:
-						textpage.close()
-						page.close()
-			finally:
-				pdf.close()
+		import pypdfium2 as pdfium
 	except ImportError:
 		try:
 			from pypdf import PdfReader
 		except ImportError as error:
 			raise ValueError("PDF support requires 'pypdfium2' (recommended) or 'pypdf'.") from error
-		reader = PdfReader(str(path))
-		page_texts = [(page.extract_text() or "") for page in reader.pages]
+		try:
+			reader = PdfReader(str(path))
+			page_texts = [(page.extract_text() or "") for page in reader.pages]
+		except Exception as error:
+			raise ValueError(f"Could not read PDF {path.name}: {error}") from error
+	else:
+		try:
+			with _PDF_RENDER_LOCK:
+				pdf = pdfium.PdfDocument(str(path))
+				try:
+					for index in range(len(pdf)):
+						page = pdf[index]
+						textpage = page.get_textpage()
+						try:
+							page_texts.append(textpage.get_text_range() or "")
+						finally:
+							textpage.close()
+							page.close()
+				finally:
+					pdf.close()
+		except Exception as error:
+			raise ValueError(f"Could not read PDF {path.name}: {error}") from error
 
 	sections = paginate_pdf_pages(page_texts)
 	parsed = ParsedDocument(

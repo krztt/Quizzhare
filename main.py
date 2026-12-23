@@ -2,7 +2,6 @@ from dataclasses import dataclass
 import inspect
 import json
 from pathlib import Path
-import shutil
 
 import flet as ft
 
@@ -20,6 +19,7 @@ from file_handler import (
 	HighlightEntry,
 	ParsedDocument,
 	append_question_to_quiz,
+	copy_into_storage,
 	new_id,
 	save_quiz,
 	save_reviewer,
@@ -32,8 +32,8 @@ EXPORTS_DIR = ASSETS_DIR / "exports"
 QUIZZES_DIR = ASSETS_DIR / "quizzes"
 IMPORTS_DIR = ASSETS_DIR / "imports"
 
-ALLOWED_IMPORT_EXTENSIONS = ["pdf", "revx", "docx", "txt", "md", "json"]
-DOC_EXTENSIONS = {".pdf", ".revx", ".docx", ".txt", ".md"}
+ALLOWED_IMPORT_EXTENSIONS = ["pdf", "revx", "json"]
+DOC_EXTENSIONS = {".pdf", ".revx"}
 
 REVIEWER_TEMPLATES: list[dict] = [
 	{
@@ -225,8 +225,6 @@ def _file_badge_label(item: MaterialItem) -> tuple[str, str]:
 		return "PDF", t.PRIMARY
 	if ext == ".revx":
 		return "REVX", t.PRIMARY
-	if ext in {".docx", ".txt", ".md"}:
-		return ext.lstrip(".").upper(), t.WARN
 	return (item.file_type.upper() or "FILE"), t.MUTED
 
 
@@ -758,7 +756,7 @@ def _build_builtin_quiz_view(page: ft.Page, file_path: str, on_close) -> ft.Cont
 			card_items.append(ft.Container(
 				content=ft.Row([
 					ft.Icon(ft.Icons.CHECK_CIRCLE if feedback[1] == t.SUCCESS else ft.Icons.CANCEL, size=18, color=feedback[1]),
-					ft.Text(feedback[0], size=13, weight=ft.FontWeight.W_600, color=feedback[1]),
+					ft.Text(feedback[0], size=13, weight=ft.FontWeight.W_600, color=feedback[1], expand=True),
 					t.primary_button("Next" if idx[0] + 1 < len(questions) else "Finish", ft.Icons.ARROW_FORWARD, next_question),
 				], spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				padding=12,
@@ -771,7 +769,7 @@ def _build_builtin_quiz_view(page: ft.Page, file_path: str, on_close) -> ft.Cont
 			value=idx[0] / max(1, len(questions)),
 			color=t.PRIMARY,
 			bgcolor=t.RAISED,
-			height=6,
+			bar_height=6,
 			width=min(680, max(280, int((page.width or 1000) - 48))),
 		))
 		body.controls.append(ft.Container(
@@ -807,7 +805,12 @@ def _load_quiz_view(page: ft.Page, file_path: str, on_close, on_status=None) -> 
 	for mod_name in ("components.quiz_card", "components.quiz_viewer", "components.quiz_taker"):
 		try:
 			mod = __import__(mod_name, fromlist=["build_view"])
-		except ModuleNotFoundError:
+		except ModuleNotFoundError as error:
+			missing = error.name or ""
+			if missing and not (missing == mod_name or mod_name.startswith(missing + ".")):
+				if on_status:
+					on_status(f"Quiz module {mod_name} could not load: missing '{missing}'. Using the built-in quiz view.")
+				break
 			continue
 		builder = getattr(mod, "build_view", None)
 		if callable(builder):
@@ -832,6 +835,10 @@ def main(page: ft.Page):
 	page.title = "Quizzhare"
 	t.apply_theme(page)
 	page.padding = 12
+
+	file_picker = ft.FilePicker()
+	if hasattr(page, "services") and file_picker not in page.services:
+		page.services.append(file_picker)
 
 	# App state
 	selected_course_id: list[int | None] = [None]
@@ -1001,30 +1008,81 @@ def main(page: ft.Page):
 		fn = getattr(database, "delete_material", None)
 		if not callable(fn) or item.id is None:
 			return
-		remove_file_cb = ft.Checkbox(label="Also delete file from disk", value=False)
+		target: Path | None = None
+		if item.file_path:
+			try:
+				target = Path(item.file_path).resolve()
+			except OSError:
+				target = None
+		assets_root = ASSETS_DIR.resolve()
+		in_assets = bool(target and target.is_relative_to(assets_root))
+
+		def _used_by_other(path: Path | None) -> bool:
+			if path is None:
+				return False
+			for row in materials_cache:
+				if row.id == item.id or not row.file_path:
+					continue
+				try:
+					if Path(row.file_path).resolve() == path:
+						return True
+				except OSError:
+					continue
+			return False
+
+		shared_by_other = _used_by_other(target)
+		companion = target.with_suffix(".revx") if target and target.suffix.lower() == ".pdf" else None
+		companion_shared = _used_by_other(companion)
+		can_delete_disk = in_assets and not shared_by_other
+		remove_file_cb = ft.Checkbox(
+			label="Also delete file from disk",
+			value=False,
+			visible=can_delete_disk,
+		)
+		width = t.dialog_content_width(page, 360)
+		notes: list[ft.Control] = [
+			ft.Text("This removes the item from your Quizzhare library.", color=t.MUTED, width=width),
+		]
+		if item.file_path and not in_assets:
+			notes.append(ft.Text(
+				"The original file is outside the app library. Quizzhare will not delete it.",
+				color=t.WARN,
+				size=12,
+				width=width,
+			))
+		elif shared_by_other:
+			notes.append(ft.Text(
+				"Another library item still uses this file. Quizzhare will not delete it.",
+				color=t.WARN,
+				size=12,
+				width=width,
+			))
+		notes.append(remove_file_cb)
 
 		def do_delete(_):
 			try:
 				fn(item.id)
-				if remove_file_cb.value and item.file_path:
-					p = Path(item.file_path)
-					if p.exists() and p.is_file():
-						p.unlink()
 			except Exception as error:
 				page.pop_dialog()
 				_show_error_dialog(page, "Delete failed", str(error), show_status)
 				return
+			disk_warning = ""
+			if remove_file_cb.value and can_delete_disk and target is not None:
+				try:
+					if target.is_file():
+						target.unlink(missing_ok=True)
+					if companion is not None and not companion_shared and companion.is_file():
+						companion.unlink(missing_ok=True)
+				except OSError as exc:
+					disk_warning = f" File could not be deleted: {exc}"
 			page.pop_dialog()
 			refresh_data()
-			show_status(f"Removed '{item.title}'.")
+			show_status(f"Removed '{item.title}'.{disk_warning}")
 			render_library()
 
 		page.show_dialog(t.dialog_shell(
 			f"Remove '{item.title}'?",
-			ft.Column([
-				ft.Text("This removes the item from your Quizzhare library.", color=t.MUTED, width=t.dialog_content_width(page, 360)),
-				remove_file_cb,
-			], spacing=8, tight=True),
+			ft.Column(notes, spacing=8, tight=True),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.danger_button("Remove", ft.Icons.DELETE_OUTLINE, do_delete),
@@ -1097,8 +1155,9 @@ def main(page: ft.Page):
 		page.show_dialog(t.dialog_shell(
 			"New Quiz",
 			ft.Container(
-				content=ft.Column([title_field, course_dd, first_q, first_a, err], spacing=10, tight=True),
+				content=ft.Column([title_field, course_dd, first_q, first_a, err], spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
 				width=t.dialog_content_width(page, 420),
+				height=min(400, int((page.height or 720) * 0.7)),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -1107,7 +1166,7 @@ def main(page: ft.Page):
 		))
 
 	def open_import_dialog(_=None):
-		path_field = t.text_field("File path", hint_text="Browse or paste path to .pdf, .revx, .docx, .txt, .md, or .json", expand=True)
+		path_field = t.text_field("File path", hint_text="Browse or paste path to .pdf, .revx, or .json", expand=True)
 		title_field = t.text_field("Display title (optional)")
 		course_dd = t.dropdown(
 			"Course (optional)",
@@ -1122,10 +1181,7 @@ def main(page: ft.Page):
 
 		async def browse_file_async():
 			try:
-				picker = ft.FilePicker()
-				if hasattr(page, "services") and picker not in page.services:
-					page.services.append(picker)
-				picked = await picker.pick_files(
+				picked = await file_picker.pick_files(
 					allow_multiple=False,
 					file_type=ft.FilePickerFileType.CUSTOM,
 					allowed_extensions=ALLOWED_IMPORT_EXTENSIONS,
@@ -1168,9 +1224,7 @@ def main(page: ft.Page):
 			dest = src
 			if copy_cb.value:
 				try:
-					IMPORTS_DIR.mkdir(parents=True, exist_ok=True)
-					dest = unique_file_path(IMPORTS_DIR, src.stem, ext, fallback="imported_file")
-					shutil.copy2(src, dest)
+					dest = copy_into_storage(str(src), IMPORTS_DIR, managed_root=ASSETS_DIR)
 				except OSError as error:
 					err.value = f"Could not copy file: {error}"
 					err.visible = True
@@ -1184,7 +1238,6 @@ def main(page: ft.Page):
 			page.pop_dialog()
 			refresh_data()
 			show_status(f"Imported '{title}'.")
-			render_library()
 			if ftype == "quiz":
 				open_quiz_view(str(dest))
 			else:
@@ -1202,8 +1255,9 @@ def main(page: ft.Page):
 					course_dd,
 					copy_cb,
 					err,
-				], spacing=10, tight=True),
+				], spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
 				width=t.dialog_content_width(page, 480),
+				height=min(420, int((page.height or 720) * 0.72)),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -1343,6 +1397,9 @@ def main(page: ft.Page):
 			expand=expand,
 		)
 
+	chip_controls: dict[str, ft.Container] = {}
+	_filter_defs = [("all", "All"), ("docs", "Reviewers & PDFs"), ("quizzes", "Quizzes")]
+
 	def _filter_chip(key: str, label: str) -> ft.Container:
 		active = type_filter[0] == key
 		return ft.Container(
@@ -1476,16 +1533,11 @@ def main(page: ft.Page):
 			on_click=lambda _, m=item: open_material(m),
 		)
 
-	def render_grid_only():
-		if in_subview[0]:
-			return
-		cols = _grid_columns()
-		last_cols[0] = cols
-		chips = [
-			_filter_chip("all", "All"),
-			_filter_chip("docs", "Reviewers & PDFs"),
-			_filter_chip("quizzes", "Quizzes"),
-		]
+	def _build_filter_row():
+		chip_controls.clear()
+		for key, label in _filter_defs:
+			chip_controls[key] = _filter_chip(key, label)
+		chips = list(chip_controls.values())
 		if narrow[0]:
 			filter_row.content = ft.Column(
 				[ft.Row(chips, spacing=6, wrap=True), search_field],
@@ -1499,7 +1551,29 @@ def main(page: ft.Page):
 				spacing=6,
 				vertical_alignment=ft.CrossAxisAlignment.CENTER,
 			)
+		try:
+			filter_row.update()
+		except Exception:
+			pass
 
+	def _update_chip_styles():
+		for key, chip in chip_controls.items():
+			active = type_filter[0] == key
+			if isinstance(chip.content, ft.Text):
+				chip.content.color = t.TEXT if active else t.MUTED
+			chip.bgcolor = t.PRIMARY_SOFT if active else t.RAISED
+			chip.border = ft.Border.all(1, t.PRIMARY if active else t.LINE)
+			try:
+				chip.update()
+			except Exception:
+				pass
+
+	def render_grid_only():
+		if in_subview[0]:
+			return
+		_update_chip_styles()
+		cols = _grid_columns()
+		last_cols[0] = cols
 		items = _filtered_materials()
 		cmap = course_name_map()
 		grid_area.controls.clear()
@@ -1509,7 +1583,7 @@ def main(page: ft.Page):
 			sub = (
 				"Try clearing the search query or switching filters."
 				if search_query[0].strip()
-				else "Create a reviewer from a strategy template, import a PDF/DOCX/TXT, or build a quiz."
+				else "Create a reviewer from a strategy template, import a PDF, reviewer, or quiz, or build a quiz."
 			)
 			grid_area.controls.append(t.empty_state(
 				ft.Icons.AUTO_STORIES,
@@ -1526,7 +1600,7 @@ def main(page: ft.Page):
 				grid_area.controls.append(
 					ft.Row(chunk, spacing=12, vertical_alignment=ft.CrossAxisAlignment.START)
 				)
-		page.update()
+		grid_area.update()
 
 	def render_library():
 		if in_subview[0]:
@@ -1566,7 +1640,9 @@ def main(page: ft.Page):
 			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, expand=None if narrow[0] else True),
 			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=None if narrow[0] else True),
 		]
+		_build_filter_row()
 		render_grid_only()
+		page.update()
 
 	def on_search_change(event):
 		search_query[0] = event.control.value or ""

@@ -8,9 +8,16 @@ from file_handler import parse_quiz
 
 def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 	narrow = [(page.width or 1000) < 720]
+	prev_on_resize = page.on_resize
+
+	def close_view(_=None):
+		page.on_resize = prev_on_resize
+		if on_close:
+			on_close(_)
+
 	header_controls = []
 	if on_close:
-		header_controls.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", on_close, color=t.TEXT))
+		header_controls.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", close_view, color=t.TEXT))
 
 	# ── Load the quiz ──────────────────────────────────────────────────────
 	try:
@@ -24,12 +31,27 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 				ft.Icons.ERROR_OUTLINE,
 				"This quiz couldn't be opened",
 				str(error),
-				action=t.secondary_button("Back to course", ft.Icons.ARROW_BACK, on_close) if on_close else None,
+				action=t.secondary_button("Back to course", ft.Icons.ARROW_BACK, close_view) if on_close else None,
 			),
 		], expand=True)
 
 	questions = quiz["questions"]
 	total = len(questions)
+
+	if not questions:
+		header_controls.append(ft.Column([
+			ft.Text(quiz["title"], size=22, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+		], spacing=0, expand=True))
+		return ft.Column([
+			ft.Row(header_controls, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			ft.Container(height=4),
+			t.empty_state(
+				ft.Icons.QUIZ_OUTLINED,
+				"No questions yet",
+				"Add questions to this quiz file, then open it again.",
+				action=t.secondary_button("Back to course", ft.Icons.ARROW_BACK, close_view) if on_close else None,
+			),
+		], expand=True, spacing=12, scroll=ft.ScrollMode.AUTO)
 
 	score = [0]
 	current = [0]
@@ -59,21 +81,21 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 		for idx, (tile, marker, option_text) in option_tiles.items():
 			is_selected = selected[0] == idx
 			if correct is not None:
-				if option_text == correct:
+				if option_text.strip().casefold() == correct.strip().casefold():
 					tile.bgcolor, tile.border = t.SUCCESS_SOFT, ft.Border.all(1.5, t.SUCCESS)
-					marker.name, marker.color = ft.Icons.CHECK_CIRCLE, t.SUCCESS
+					marker.icon, marker.color = ft.Icons.CHECK_CIRCLE, t.SUCCESS
 				elif is_selected:
 					tile.bgcolor, tile.border = t.DANGER_SOFT, ft.Border.all(1.5, t.DANGER)
-					marker.name, marker.color = ft.Icons.CANCEL, t.DANGER
+					marker.icon, marker.color = ft.Icons.CANCEL, t.DANGER
 				else:
 					tile.bgcolor, tile.border = t.PANEL, ft.Border.all(1.5, t.LINE)
-					marker.name, marker.color = ft.Icons.RADIO_BUTTON_UNCHECKED, t.LINE
+					marker.icon, marker.color = ft.Icons.RADIO_BUTTON_UNCHECKED, t.LINE
 			elif is_selected:
 				tile.bgcolor, tile.border = t.PRIMARY_SOFT, ft.Border.all(1.5, t.PRIMARY)
-				marker.name, marker.color = ft.Icons.RADIO_BUTTON_CHECKED, t.PRIMARY
+				marker.icon, marker.color = ft.Icons.RADIO_BUTTON_CHECKED, t.PRIMARY
 			else:
 				tile.bgcolor, tile.border = t.PANEL, ft.Border.all(1.5, t.LINE)
-				marker.name, marker.color = ft.Icons.RADIO_BUTTON_UNCHECKED, t.MUTED
+				marker.icon, marker.color = ft.Icons.RADIO_BUTTON_UNCHECKED, t.MUTED
 
 	def choose(idx):
 		if submitted[0]:
@@ -158,7 +180,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 
 			submitted[0] = True
 			correct_answer = question["answer"].strip()
-			is_correct = answer.casefold() == correct_answer.casefold()
+			is_correct = answer.strip().casefold() == correct_answer.strip().casefold()
 			if is_correct:
 				score[0] += 1
 			show_feedback(is_correct, correct_answer)
@@ -231,7 +253,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 
 		buttons = [t.primary_button("Try again", ft.Icons.REPLAY, restart)]
 		if on_close:
-			buttons.append(t.secondary_button("Back to course", ft.Icons.ARROW_BACK, on_close))
+			buttons.append(t.secondary_button("Back to course", ft.Icons.ARROW_BACK, close_view))
 
 		screen[0] = "results"
 		question_surface[0] = None

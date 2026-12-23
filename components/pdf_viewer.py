@@ -276,10 +276,17 @@ def build_view(
 			return len(document.sections)
 		return max(1, len(document.sections))
 
+	def _mode_available(mode: str | None) -> bool:
+		return mode in _VALID_MODES and (mode != "page" or pdf_available)
+
 	def _resolve_initial_mode() -> str:
-		if initial_mode in _VALID_MODES:
-			if initial_mode != "page" or pdf_available:
-				return initial_mode
+		if _mode_available(initial_mode):
+			return initial_mode
+		last_mode = str(saved_progress.get("last_mode") or "").strip().lower()
+		if _mode_available(last_mode):
+			return last_mode
+		if _mode_available(document.preferred_mode):
+			return document.preferred_mode
 		if pdf_available:
 			return "page"
 		return "study"
@@ -303,6 +310,7 @@ def build_view(
 	highlight_filter = ["all"]
 	expanded_partial_ids: set[str] = set()
 	pending_selection: list[tuple[DocumentSection, str, int, int, str]] = []
+	highlight_btn_ref: list = [None]
 	section_edit_baselines: dict[int, tuple[list[str], list[str], dict[str, tuple[int | None, int | None, str]]]] = {}
 	content_field_refs: dict[int, ft.TextField] = {}
 	png_cache: dict[tuple[int, int, int], bytes] = {}
@@ -346,7 +354,21 @@ def build_view(
 
 	search_field = t.text_field("Find in document...", dense=True, expand=True)
 	search_count_label = ft.Text("", color=t.MUTED, size=12)
-	search_bar = ft.Container(visible=False)
+	search_bar = ft.Container(
+		visible=False,
+		content=ft.Row([
+			ft.Icon(ft.Icons.SEARCH, size=18, color=t.MUTED),
+			search_field,
+			search_count_label,
+			t.icon_button(ft.Icons.KEYBOARD_ARROW_UP, "Previous match", lambda _: jump_to_match(search_index[0] - 1)),
+			t.icon_button(ft.Icons.KEYBOARD_ARROW_DOWN, "Next match", lambda _: jump_to_match(search_index[0] + 1)),
+			t.icon_button(ft.Icons.CLOSE, "Close search", lambda _: toggle_search()),
+		], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+		padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+		bgcolor=t.PANEL,
+		border_radius=12,
+		border=ft.Border.all(1, t.LINE),
+	)
 
 	
 	header_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
@@ -471,6 +493,8 @@ def build_view(
 				continue
 			if base_map.get(entry.line_id) == new_text and entry.start is not None and entry.end is not None and entry.end <= len(new_text):
 				continue
+			if entry.start is not None and entry.end is not None and 0 <= entry.start < entry.end <= len(new_text) and new_text[entry.start:entry.end] == entry.quote:
+				continue
 			if entry.quote:
 				pos = new_text.find(entry.quote)
 				if pos >= 0 and new_text.find(entry.quote, pos + 1) < 0:
@@ -567,8 +591,12 @@ def build_view(
 		nonlocal reviewer_path, has_target_path
 		document.title = (title_field.value or "").strip() or document.title
 		for section in document.sections:
+			section.ensure_line_ids()
+			id_to_text = dict(zip(section.line_ids, section.content))
 			for entry in section.entries:
 				entry.note = entry.note.strip()
+				if entry.is_full_line and entry.line_id in id_to_text:
+					entry.quote = id_to_text[entry.line_id]
 			section.cue_questions = [q.strip() for q in section.cue_questions if q.strip()]
 			section.summary = section.summary.strip()
 		document.page_notes = {k: v.strip() for k, v in document.page_notes.items() if v.strip()}
@@ -597,7 +625,7 @@ def build_view(
 			page.update()
 
 	def perform_save(_=None, on_success=None):
-		orphans = count_total_orphans() if edit_mode[0] else 0
+		orphans = count_total_orphans()
 		if orphans > 0:
 			def confirm_prune(_):
 				page.pop_dialog()
@@ -1004,8 +1032,6 @@ def build_view(
 			section_edit_baselines.clear()
 			content_field_refs.clear()
 		pending_selection.clear()
-		if mode == "cards":
-			cards_ctrl._last_card_count = -1
 		persist_progress()
 		mode_hints = {
 			"page": "Viewing rendered PDF pages.",
@@ -1038,6 +1064,7 @@ def build_view(
 			highlighter_mode[0] = False
 			capture_edit_baselines()
 		else:
+			count_total_orphans()
 			section_edit_baselines.clear()
 			content_field_refs.clear()
 		render_all()
@@ -1087,8 +1114,17 @@ def build_view(
 		pending_selection[:] = [(section, line_id, start, end, line[start:end])]
 		preview = selected_text[:36] + ("..." if len(selected_text) > 36 else "")
 		set_status(f"Selected: \"{preview}\" — click Highlight selection.", update_now=True)
-		render_sub_toolbar()
-		page.update()
+		highlight_btn = highlight_btn_ref[0]
+		if highlight_btn is not None:
+			highlight_btn.disabled = False
+			try:
+				highlight_btn.update()
+			except Exception:
+				render_sub_toolbar()
+				page.update()
+		else:
+			render_sub_toolbar()
+			page.update()
 
 	def highlight_selection(_=None):
 		if not pending_selection:
@@ -1301,6 +1337,15 @@ def build_view(
 		go_to_page(page_num)
 
 	def build_drawer_content(in_sheet: bool = False) -> ft.Control:
+		def delete_highlight(s: DocumentSection, e: HighlightEntry):
+			remove_entry(s, e)
+			if in_sheet:
+				try:
+					page.pop_dialog()
+				except Exception:
+					pass
+				open_mobile_sheet(drawer_tab[0])
+
 		def switch_tab(tab_name: str):
 			drawer_tab[0] = tab_name
 			if in_sheet:
@@ -1457,7 +1502,7 @@ def build_view(
 				card_controls.append(ft.Row([
 					ft.IconButton(ft.Icons.ARROW_OUTWARD, tooltip="Jump to highlight", icon_size=16, icon_color=t.TEXT, on_click=lambda _, s=sec, lid=entry.line_id: jump_to_section(s, lid, close_sheet=in_sheet)),
 					ft.IconButton(ft.Icons.QUIZ, tooltip="Turn into quiz question", icon_size=16, icon_color=t.SUCCESS, on_click=lambda _, s=sec, e=entry: (page.pop_dialog() if in_sheet else None, open_quiz_bridge_dialog(s, e))),
-					ft.IconButton(ft.Icons.DELETE_OUTLINE, tooltip="Delete highlight", icon_size=16, icon_color=t.DANGER, on_click=lambda _, s=sec, e=entry: (remove_entry(s, e), page.pop_dialog() if in_sheet else None)),
+					ft.IconButton(ft.Icons.DELETE_OUTLINE, tooltip="Delete highlight", icon_size=16, icon_color=t.DANGER, on_click=lambda _, s=sec, e=entry: delete_highlight(s, e)),
 				], spacing=0))
 				body_items.append(ft.Container(
 					content=ft.Column(card_controls, spacing=4),
@@ -1584,7 +1629,11 @@ def build_view(
 				unsaved_pill,
 				save_btn,
 			])
+			header_actions_row.wrap = False
+			header_actions_row.scroll = ft.ScrollMode.AUTO
+			header_actions_row.spacing = 4
 			header_actions_row.controls = [mode_menu, pomodoro.pill, export_btn, find_btn, outline_btn, highlights_btn, reload_btn]
+			header_host.spacing = 4
 			header_host.controls = [
 				ft.Row(title_row, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				header_actions_row,
@@ -1608,6 +1657,7 @@ def build_view(
 			save_btn,
 		])
 		header_row.controls = controls
+		header_host.spacing = 8
 		header_host.controls = [header_row]
 
 	def _pagination_controls() -> list[ft.Control]:
@@ -1633,6 +1683,7 @@ def build_view(
 
 	def render_sub_toolbar():
 		items: list[ft.Control] = []
+		highlight_btn_ref[0] = None
 		is_default = document.preferred_mode == view_mode[0]
 		pin_btn = t.icon_button(
 			ft.Icons.PUSH_PIN if is_default else ft.Icons.PUSH_PIN_OUTLINED,
@@ -1676,7 +1727,7 @@ def build_view(
 				ft.Icons.PALETTE_OUTLINED,
 				cycle_paper_theme,
 			))
-			if view_mode[0] in {"cloze", "cornell", "blurt"} and document.is_paginated:
+			if view_mode[0] in {"cloze", "cornell", "blurt", "feynman"} and document.is_paginated:
 				items.extend(_pagination_controls())
 			items.append(pin_btn)
 		else:
@@ -1691,15 +1742,17 @@ def build_view(
 					_color_swatch(c, active_color[0] == c, lambda _, col=c: set_active_color(col))
 					for c in HIGHLIGHT_COLORS
 				]
+				highlight_btn = t.secondary_button(
+					"Highlight selection",
+					ft.Icons.HIGHLIGHT_ALT,
+					highlight_selection,
+					disabled=not bool(pending_selection),
+				)
+				highlight_btn_ref[0] = highlight_btn
 				items.extend([
 					ft.Row(swatches, spacing=6),
 					ft.Switch(label="Highlighter", value=highlighter_mode[0], on_change=on_highlighter_switch),
-					t.secondary_button(
-						"Highlight selection",
-						ft.Icons.HIGHLIGHT_ALT,
-						highlight_selection,
-						disabled=not bool(pending_selection),
-					),
+					highlight_btn,
 					ft.Container(width=6),
 					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
 					font_label,
@@ -1715,7 +1768,17 @@ def build_view(
 				items.append(ft.Switch(label="Edit", value=False, on_change=lambda e: toggle_edit_mode(bool(e.control.value))))
 				items.append(pin_btn)
 
-		sub_toolbar.content = ft.Row(items, spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+		if narrow[0]:
+			sub_toolbar.padding = ft.Padding.symmetric(horizontal=8, vertical=4)
+			sub_toolbar.content = ft.Row(
+				items,
+				spacing=4,
+				scroll=ft.ScrollMode.AUTO,
+				vertical_alignment=ft.CrossAxisAlignment.CENTER,
+			)
+		else:
+			sub_toolbar.padding = ft.Padding.symmetric(horizontal=14, vertical=8)
+			sub_toolbar.content = ft.Row(items, spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
 	# ── Main content rendering ─────────────────────────────────────────────
 	def _active_study_sections() -> list[tuple[int, DocumentSection]]:
@@ -1882,7 +1945,7 @@ def build_view(
 						chip_children: list[ft.Control] = [
 							ft.Row([
 								ft.Container(width=8, height=8, border_radius=4, bgcolor=accent),
-								ft.Text(f"\"{chip_label}\"", size=11, color=paper_cfg["text"], weight=ft.FontWeight.W_600, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+								ft.Text(f"\"{chip_label}\"", size=11, color=paper_cfg["text"], weight=ft.FontWeight.W_600, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True),
 								ft.Text(f"— {p_entry.note[:28]}" if p_entry.note.strip() and not is_exp else "", size=11, color=paper_cfg["muted"], italic=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True),
 								ft.IconButton(ft.Icons.NOTE_ALT_OUTLINED, tooltip="Add/edit note", icon_size=15, icon_color=paper_cfg["muted"], on_click=lambda _, eid=p_entry.id: toggle_partial_note(eid)),
 								ft.IconButton(ft.Icons.QUIZ, tooltip="Turn into quiz question", icon_size=15, icon_color=t.SUCCESS, on_click=lambda _, s=section, e=p_entry: open_quiz_bridge_dialog(s, e)),
@@ -1945,7 +2008,7 @@ def build_view(
 				border_radius=12,
 				bgcolor=t.PANEL,
 				border=ft.Border.all(1, t.LINE),
-				width=min(920, max(280, (page.width or 1000) - (40 if narrow[0] else 120))),
+				width=min(920, max(280, (page.width or 1000) - (40 if narrow[0] else (456 if drawer_open[0] else 120)))),
 			),
 		]
 		_render_page_view_async()
@@ -2048,6 +2111,10 @@ def build_view(
 
 	# ── Keyboard shortcuts & responsive resize ─────────────────────────────
 	def _is_dialog_open() -> bool:
+		dialogs = getattr(page, "_dialogs", None)
+		stack = getattr(dialogs, "controls", None) if dialogs is not None else None
+		if stack and any(getattr(ctrl, "open", False) for ctrl in stack):
+			return True
 		dlg = getattr(page, "dialog", None)
 		if dlg is not None and getattr(dlg, "open", False):
 			return True
@@ -2084,6 +2151,12 @@ def build_view(
 		if narrow[0] != was_narrow or abs(w - last_resize_width[0]) > 48:
 			last_resize_width[0] = w
 			workspace_panel.padding = 4 if narrow[0] else 12
+			main_layout.spacing = 6 if narrow[0] else 10
+			status_bar.padding = (
+				ft.Padding.symmetric(horizontal=10, vertical=4)
+				if narrow[0]
+				else ft.Padding.symmetric(horizontal=12, vertical=8)
+			)
 			render_all()
 
 	page.on_keyboard_event = on_keyboard
@@ -2106,9 +2179,11 @@ def build_view(
 	main_layout = ft.Column(
 		[header_host, search_bar, sub_toolbar, body_row, status_bar],
 		expand=True,
-		spacing=10,
+		spacing=6 if narrow[0] else 10,
 		horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
 	)
+	if narrow[0]:
+		status_bar.padding = ft.Padding.symmetric(horizontal=10, vertical=4)
 
 	render_all()
 	return main_layout

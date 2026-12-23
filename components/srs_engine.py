@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+import logging
 import random
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 RATING_KEYS = ("again", "hard", "good", "easy")
 RATING_LABELS = {
@@ -89,6 +92,26 @@ def format_interval(delta_seconds: float) -> str:
 	return f"{years:.1f}y" if years < 10 else f"{round(years)}y"
 
 
+def _safe_int(obj: Any, attr: str, default: int = 0) -> int:
+	value = obj.get(attr) if isinstance(obj, dict) else getattr(obj, attr, None)
+	if value is None:
+		return default
+	try:
+		return int(value)
+	except (TypeError, ValueError):
+		return default
+
+
+def _safe_float(obj: Any, attr: str, default: float = 0.0) -> float:
+	value = obj.get(attr) if isinstance(obj, dict) else getattr(obj, attr, None)
+	if value is None:
+		return default
+	try:
+		return float(value)
+	except (TypeError, ValueError):
+		return default
+
+
 def _compute_mastery(reps: int, stability: float, interval_days: float, is_learning: bool) -> str:
 	if reps <= 0:
 		return "New"
@@ -101,10 +124,10 @@ def _compute_mastery(reps: int, stability: float, interval_days: float, is_learn
 
 def _review_fallback(record: dict | None, rating_key: str, now: datetime) -> dict:
 	state = dict((record or {}).get("state") or {})
-	reps = int((record or {}).get("reps") or 0)
-	lapses = int((record or {}).get("lapses") or 0)
-	prev_interval = float(state.get("interval_days") or 0.0)
-	ease = float(state.get("ease") or 2.5)
+	reps = _safe_int(record or {}, "reps", 0)
+	lapses = _safe_int(record or {}, "lapses", 0)
+	prev_interval = _safe_float(state, "interval_days", 0.0)
+	ease = _safe_float(state, "ease", 2.5)
 
 	if rating_key == "again":
 		lapses += 1
@@ -149,16 +172,18 @@ def _review_fallback(record: dict | None, rating_key: str, now: datetime) -> dic
 	}
 
 
-def _reconstruct_fsrs_card(fsrs_mod, raw_state: dict):
+def _reconstruct_fsrs_card(fsrs_mod, raw_state: dict) -> tuple[Any, bool]:
 	cleaned = {k: v for k, v in raw_state.items() if not str(k).startswith("_")}
 	if not cleaned:
-		return fsrs_mod.Card()
+		return fsrs_mod.Card(), False
 	try:
 		if hasattr(fsrs_mod.Card, "from_dict"):
-			return fsrs_mod.Card.from_dict(cleaned)
+			card = fsrs_mod.Card.from_dict(cleaned)
+			if card is not None:
+				return card, True
 	except Exception:
-		pass
-	return fsrs_mod.Card()
+		logger.debug("Could not restore FSRS card state; will fall back", exc_info=True)
+	return fsrs_mod.Card(), False
 
 
 def _extract_due_datetime(card_obj, fallback_now: datetime) -> datetime:
@@ -195,17 +220,21 @@ def review_card_state(record: dict | None, rating_key: str, now: datetime | None
 
 	backend, fsrs_mod = _load_fsrs_backend()
 	raw_state = (record or {}).get("state") or {}
-	if backend == "fallback" or raw_state.get("_backend") == "fallback":
-		if backend == "fallback":
-			return _review_fallback(record, key, ref_now)
+	if not isinstance(raw_state, dict):
 		raw_state = {}
+	if backend == "fallback":
+		return _review_fallback(record, key, ref_now)
 
 	rating_enum = getattr(fsrs_mod.Rating, RATING_LABELS[key])
-	prev_reps = int((record or {}).get("reps") or 0)
-	prev_lapses = int((record or {}).get("lapses") or 0)
+	prev_reps = _safe_int(record or {}, "reps", 0)
+	prev_lapses = _safe_int(record or {}, "lapses", 0)
+	used_fallback_before = raw_state.get("_backend") == "fallback"
 
 	try:
-		card = _reconstruct_fsrs_card(fsrs_mod, raw_state)
+		card, restored = _reconstruct_fsrs_card(fsrs_mod, raw_state)
+		if used_fallback_before and not restored:
+			# Keep the fallback history instead of zeroing counters.
+			return _review_fallback(record, key, ref_now)
 		if backend == "modern":
 			scheduler = fsrs_mod.Scheduler()
 			try:
@@ -229,9 +258,9 @@ def review_card_state(record: dict | None, rating_key: str, now: datetime | None
 		due_dt = _extract_due_datetime(new_card, ref_now)
 		delta_secs = (due_dt - ref_now).total_seconds()
 		interval_days = max(0.0, delta_secs / 86400.0)
-		stability = float(getattr(new_card, "stability", None) or 0.0)
-		reps = int(getattr(new_card, "reps", prev_reps + 1) or (prev_reps + 1))
-		lapses = int(getattr(new_card, "lapses", prev_lapses + (1 if key == "again" else 0)))
+		stability = _safe_float(new_card, "stability", 0.0)
+		reps = _safe_int(new_card, "reps", prev_reps + 1)
+		lapses = _safe_int(new_card, "lapses", prev_lapses + (1 if key == "again" else 0))
 		is_learning = _is_learning_state(fsrs_mod, new_card)
 
 		# Guard against fsrs v6 cards that omit reps/lapses attributes
@@ -251,6 +280,7 @@ def review_card_state(record: dict | None, rating_key: str, now: datetime | None
 			"interval_label": format_interval(delta_secs),
 		}
 	except Exception:
+		logger.exception("FSRS review failed; using fallback scheduler")
 		return _review_fallback(record, key, ref_now)
 
 

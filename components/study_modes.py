@@ -1,4 +1,6 @@
 import asyncio
+import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -113,8 +115,8 @@ def open_pdf_export_dialog(
 		visible=course_id is not None,
 	)
 
-	classic_group = ft.Column([include_notes_cb, include_appendix_cb], spacing=2)
-	cornell_group = ft.Column([cornell_blank_cb, cornell_auto_cues_cb, include_notes_cb], spacing=2)
+	classic_group = ft.Column([include_appendix_cb], spacing=2)
+	cornell_group = ft.Column([cornell_blank_cb, cornell_auto_cues_cb], spacing=2)
 	cloze_group = ft.Column([cloze_word_bank_cb, cloze_answer_key_cb], spacing=2)
 	cards_group = ft.Column([
 		cards_include_hl_cb,
@@ -135,6 +137,7 @@ def open_pdf_export_dialog(
 		cornell_group.visible = chosen == "cornell"
 		cloze_group.visible = chosen == "cloze"
 		cards_group.visible = chosen == "cards"
+		include_notes_cb.visible = chosen in ("classic", "cornell")
 		if update_filename:
 			filename_field.value = f"{sanitize_filename(document.title, 'study_guide')}_{chosen}"
 		err_text.visible = False
@@ -146,7 +149,12 @@ def open_pdf_export_dialog(
 	template_dd.on_select = on_template_change
 	sync_visibility(update_filename=False)
 
+	cancelled = [False]
 	export_btn = t.primary_button("Export PDF", ft.Icons.DOWNLOAD, lambda _: start_export())
+
+	def cancel_export(_=None):
+		cancelled[0] = True
+		page.pop_dialog()
 
 	def start_export():
 		raw_name = (filename_field.value or "").strip()
@@ -172,14 +180,17 @@ def open_pdf_export_dialog(
 		page.update()
 
 		async def _worker():
+			add_warning = ""
 			try:
 				saved = await asyncio.to_thread(export_study_pdf, document, out_path, opts)
 				if course_id is not None and add_to_course_cb.value:
 					try:
 						add_material(course_id, saved.stem, "pdf", str(saved))
-					except Exception:
-						pass
+					except Exception as error:
+						add_warning = f" Could not add to course library: {error}"
 			except Exception as error:
+				if cancelled[0]:
+					return
 				busy_row.visible = False
 				export_btn.disabled = False
 				err_text.value = f"Export failed: {error}"
@@ -187,11 +198,15 @@ def open_pdf_export_dialog(
 				page.update()
 				return
 
+			msg = f"Exported printable PDF: {saved.name} (in assets/exports/).{add_warning}"
+			if cancelled[0]:
+				if on_status:
+					on_status(msg)
+				return
 			try:
 				page.pop_dialog()
 			except Exception:
 				pass
-			msg = f"Exported printable PDF: {saved.name} (in assets/exports/)."
 			if on_status:
 				on_status(msg)
 			page.show_dialog(t.dialog_shell(
@@ -199,6 +214,7 @@ def open_pdf_export_dialog(
 				ft.Column([
 					ft.Text("Your printable study PDF is ready.", color=t.TEXT, size=14, weight=ft.FontWeight.W_600),
 					ft.Text(str(saved), color=t.MUTED, size=12, selectable=True),
+					*( [ft.Text(add_warning.strip(), color=t.WARN, size=12)] if add_warning else [] ),
 				], spacing=6, tight=True, width=t.dialog_content_width(page, 420)),
 				[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
 			))
@@ -216,6 +232,7 @@ def open_pdf_export_dialog(
 				ft.Divider(color=t.LINE, height=8),
 				classic_group,
 				cornell_group,
+				include_notes_cb,
 				cloze_group,
 				cards_group,
 				add_to_course_cb,
@@ -226,7 +243,7 @@ def open_pdf_export_dialog(
 			height=min(430, max(200, int((page.height or 720) * 0.7))),
 		),
 		[
-			t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
+			t.ghost_button("Cancel", on_click=cancel_export),
 			export_btn,
 		],
 	))
@@ -259,6 +276,7 @@ class PomodoroController:
 		self.completed_rounds = 0
 		self._disposed = False
 		self._task = None
+		self._end_time: float | None = None
 
 		self._phase_icon = ft.Icon(ft.Icons.TIMER_OUTLINED, size=15, color=t.MUTED)
 		self._time_text = ft.Text(self._format_time(), size=12, weight=ft.FontWeight.W_600, color=t.TEXT)
@@ -297,7 +315,7 @@ class PomodoroController:
 		is_break = self.phase == "break"
 		accent = t.SUCCESS if is_break else t.PRIMARY
 		self._time_text.value = self._format_time()
-		self._phase_icon.name = ft.Icons.COFFEE_OUTLINED if is_break else ft.Icons.TIMER_OUTLINED
+		self._phase_icon.icon = ft.Icons.COFFEE_OUTLINED if is_break else ft.Icons.TIMER_OUTLINED
 		self._phase_icon.color = accent if self.running or is_break else t.MUTED
 		self._play_icon.icon = ft.Icons.PAUSE if self.running else ft.Icons.PLAY_ARROW
 		self._play_icon.icon_color = accent if self.running else t.TEXT
@@ -319,16 +337,21 @@ class PomodoroController:
 		if self._disposed or self.running:
 			return
 		self.running = True
+		self._end_time = time.monotonic() + max(0, self.remaining_seconds)
 		self._render_pill()
 		if self._task is None or self._task.done():
 			self._task = self.page.run_task(self._tick_loop)
 
 	def pause(self):
+		if self.running and self._end_time is not None:
+			self.remaining_seconds = max(0, math.ceil(self._end_time - time.monotonic()))
+		self._end_time = None
 		self.running = False
 		self._render_pill()
 
 	def reset(self):
 		self.running = False
+		self._end_time = None
 		self.remaining_seconds = (self.focus_minutes if self.phase == "focus" else self.break_minutes) * 60
 		self._render_pill()
 
@@ -336,6 +359,7 @@ class PomodoroController:
 		self.phase = "break" if target_phase == "break" else "focus"
 		self.remaining_seconds = (self.break_minutes if self.phase == "break" else self.focus_minutes) * 60
 		self.running = False
+		self._end_time = None
 		self._render_pill()
 		if auto_start:
 			self.start()
@@ -350,10 +374,30 @@ class PomodoroController:
 			self.break_minutes = max(1, min(60, int(break_minutes or 5)))
 		self.phase = "focus"
 		self.running = False
+		self._end_time = None
 		self.remaining_seconds = self.focus_minutes * 60
 		if self.on_preset_change and self.preset_name in POMODORO_PRESETS:
 			self.on_preset_change(self.preset_name)
 		self._render_pill()
+
+	def _page_has_open_dialog(self) -> bool:
+		dialogs = getattr(self.page, "_dialogs", None)
+		stack = getattr(dialogs, "controls", None) if dialogs is not None else None
+		if stack and any(getattr(dlg, "open", False) for dlg in stack):
+			return True
+		dlg = getattr(self.page, "dialog", None)
+		if dlg is not None and getattr(dlg, "open", False):
+			return True
+		overlay = getattr(self.page, "overlay", None) or []
+		return any(
+			isinstance(ctrl, (ft.AlertDialog, ft.BottomSheet)) and getattr(ctrl, "open", False)
+			for ctrl in overlay
+		)
+
+	def _show_phase_dialog(self, *args, **kwargs):
+		if self._page_has_open_dialog():
+			return
+		self.page.show_dialog(*args, **kwargs)
 
 	def _notify_phase_complete(self, finished_phase: str):
 		if finished_phase == "focus":
@@ -373,7 +417,7 @@ class PomodoroController:
 			self._render_pill()
 			if self.on_status:
 				self.on_status(f"Focus round complete! Take a {self.break_minutes}-minute break.")
-			self.page.show_dialog(t.dialog_shell(
+			self._show_phase_dialog(t.dialog_shell(
 				"Focus round complete!",
 				ft.Text(
 					f"Great work ({self.focus_minutes} min logged). Ready for a {self.break_minutes}-minute break?",
@@ -391,7 +435,7 @@ class PomodoroController:
 			self._render_pill()
 			if self.on_status:
 				self.on_status("Break finished — ready for your next focus round.")
-			self.page.show_dialog(t.dialog_shell(
+			self._show_phase_dialog(t.dialog_shell(
 				"Break finished",
 				ft.Text(f"Ready to start another {self.focus_minutes}-minute focus sprint?", color=t.MUTED, width=t.dialog_content_width(self.page, 340)),
 				[
@@ -403,17 +447,21 @@ class PomodoroController:
 	async def _tick_loop(self):
 		try:
 			while not self._disposed and self.running:
-				await asyncio.sleep(1)
+				await asyncio.sleep(0.25)
 				if self._disposed or not self.running:
 					break
-				self.remaining_seconds -= 1
-				if self.remaining_seconds <= 0:
+				deadline = self._end_time if self._end_time is not None else time.monotonic()
+				remaining = max(0, math.ceil(deadline - time.monotonic()))
+				if remaining <= 0:
 					finished = self.phase
 					self.running = False
+					self._end_time = None
 					self.remaining_seconds = 0
 					self._notify_phase_complete(finished)
 					break
-				self._render_pill()
+				if remaining != self.remaining_seconds:
+					self.remaining_seconds = remaining
+					self._render_pill()
 		except asyncio.CancelledError:
 			pass
 
@@ -537,8 +585,27 @@ class ClozeController:
 		all_entries: list[HighlightEntry] = []
 		for sec in sections:
 			sec.ensure_line_ids()
-			for entry in sec.entries:
-				all_entries.append(entry)
+			for lid, line in zip(sec.line_ids, sec.content):
+				if not line.strip():
+					continue
+				entries = sec.entries_for_line(lid)
+				partials = sorted(
+					[
+						e for e in entries
+						if not e.is_full_line and e.start is not None and e.end is not None and 0 <= e.start < e.end <= len(line)
+					],
+					key=lambda e: (e.start, -e.end),
+				)
+				full_entry = next((e for e in entries if e.is_full_line), None)
+				if partials:
+					cursor = 0
+					for p_entry in partials:
+						if p_entry.start < cursor:
+							continue
+						all_entries.append(p_entry)
+						cursor = p_entry.end
+				elif full_entry is not None:
+					all_entries.append(full_entry)
 
 		got_count = sum(1 for e in all_entries if self.grades.get(e.id) is True)
 		miss_count = sum(1 for e in all_entries if self.grades.get(e.id) is False)
@@ -1257,6 +1324,11 @@ class FlashcardsController:
 			self._rebuild_queue(document)
 			on_refresh()
 
+		def toggle_cram(e):
+			self.cram_all = bool(e.control.value)
+			self._rebuild_queue(document)
+			on_refresh()
+
 		header_bar = ft.Container(
 			content=ft.Column([
 				ft.Row([
@@ -1273,8 +1345,9 @@ class FlashcardsController:
 				ft.Row([
 					ft.Switch(label="Include highlights", value=self.include_highlights, on_change=toggle_highlights),
 					ft.Switch(label="Interleave (shuffle)", value=self.interleave, on_change=toggle_interleave),
+					ft.Switch(label="Practice all (cram)", value=self.cram_all, on_change=toggle_cram),
 					*(
-						[ft.Text("Unsaved deck: progress stays in memory until saved.", size=11, color=t.WARN)]
+						[ft.Text("Not in a course yet: progress stays in memory. Add it to a course in the library to save progress.", size=11, color=t.WARN)]
 						if self.material_id is None
 						else []
 					),
@@ -1384,7 +1457,7 @@ class FlashcardsController:
 		)
 
 		progress_bar = ft.Container(
-			content=ft.ProgressBar(value=progress_val, color=t.PRIMARY, bgcolor=t.RAISED, height=6),
+			content=ft.ProgressBar(value=progress_val, color=t.PRIMARY, bgcolor=t.RAISED, bar_height=6),
 			width=min(680, content_width),
 			border_radius=6,
 		)
@@ -1428,6 +1501,7 @@ class BlurtController:
 		self.show_cues = False
 		self.is_transcribing = False
 		self.voice_note = ""
+		self._transcribe_token = 0
 		self.source_label = "key terms"
 		self.missing_terms: list[str] = []
 		self.covered_terms: list[str] = []
@@ -1464,9 +1538,11 @@ class BlurtController:
 		return [fallback], fallback.id, fallback.id
 
 	def stop_if_recording(self) -> None:
+		self._transcribe_token += 1
 		if self._recorder.is_recording:
 			self._recorder.cancel()
 		self.is_transcribing = False
+		self.voice_note = ""
 
 	def dispose(self) -> None:
 		self._disposed = True
@@ -1642,6 +1718,7 @@ class BlurtController:
 		scope_dd = ft.Dropdown(
 			value=dd_val,
 			options=scope_options,
+			disabled=self.is_transcribing,
 			width=260 if not narrow else max(180, card_width - 110),
 			dense=True,
 			filled=True,
@@ -1685,6 +1762,8 @@ class BlurtController:
 				on_refresh()
 				return
 
+			self._transcribe_token += 1
+			token = self._transcribe_token
 			self.is_transcribing = True
 			self.voice_note = "Transcribing offline (audio is discarded immediately)..."
 			prompt_hint = build_vocab_hint(target_terms)
@@ -1700,7 +1779,7 @@ class BlurtController:
 						chosen_lang,
 					)
 				except Exception as error:
-					if self._disposed:
+					if self._disposed or token != self._transcribe_token:
 						return
 					self.is_transcribing = False
 					self.voice_note = f"Transcription failed: {error}"
@@ -1708,7 +1787,7 @@ class BlurtController:
 					on_refresh()
 					return
 
-				if self._disposed:
+				if self._disposed or token != self._transcribe_token:
 					return
 				self.is_transcribing = False
 				if not text:
@@ -1725,6 +1804,7 @@ class BlurtController:
 			self.page.run_task(_transcribe_worker)
 
 		def cancel_voice(_):
+			self._transcribe_token += 1
 			self._recorder.cancel()
 			self.voice_note = "Recording cancelled and discarded."
 			on_status(self.voice_note)
@@ -1778,7 +1858,7 @@ class BlurtController:
 				], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
 		voice_caption = self.voice_note or voice_hint
-		caption_is_error = voice_caption.startswith(("Transcription failed", "Could not", "Offline mic", "Offline STT"))
+		caption_is_error = voice_caption.startswith(("Transcription failed", "Could not", "Offline mic", "Offline STT", "Offline Whisper"))
 		voice_bar = ft.Container(
 			content=ft.Column([
 				ft.Row(voice_controls, spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -2053,6 +2133,7 @@ class FeynmanController:
 		if self._recorder.is_recording:
 			self._recorder.cancel()
 		self.is_transcribing = False
+		self.voice_note = ""
 		return was_active
 
 	def dispose(self) -> None:
@@ -2317,7 +2398,7 @@ class FeynmanController:
 				], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
 		voice_caption = self.voice_note or voice_hint
-		caption_is_error = voice_caption.startswith(("Transcription failed", "Could not", "Offline mic", "Offline STT"))
+		caption_is_error = voice_caption.startswith(("Transcription failed", "Could not", "Offline mic", "Offline STT", "Offline Whisper"))
 		voice_bar = ft.Container(
 			content=ft.Column([
 				ft.Row(voice_controls, spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),

@@ -5,7 +5,7 @@ Quizzhare is an offline study app for students. It keeps your reviewers, PDFs, a
 ## Features
 
 - **Library** — Organize materials by course. Search and filter between reviewers/PDFs and quizzes. Resume where you stopped.
-- **Import** — Import `.pdf`, `.revx`, `.docx`, `.txt`, `.md`, and quiz `.json` files. Copy them into the app library or link to the original path.
+- **Import** — Import `.pdf`, `.revx`, and quiz `.json` files. Copy them into the app library or link to the original path.
 - **Reviewers (`.revx`)** — Create a reviewer from 4 templates:
   - Study Notes: multi-section reader with highlights, inline notes, and edit mode.
   - Cornell 3-Zone: cue column, notes zone, and summary box.
@@ -52,7 +52,7 @@ You can also build a desktop package with `flet build`.
 2. **Add a reviewer or a quiz.**
    - To make a reviewer, click **New Reviewer**. Enter a title, select a template, and click **Create reviewer**. The app opens the new reviewer.
    - To make a quiz, click **New Quiz**. Enter a title, add a first question and answer if you want, and click **Create quiz**. The app opens the new quiz.
-   - To add a file you already have, click **Import**. Select a `.pdf`, `.revx`, `.docx`, `.txt`, `.md`, or quiz `.json` file. Click **Import & open**.
+       - To add a file you already have, click **Import**. Select a `.pdf`, `.revx`, or quiz `.json` file. Click **Import & open**.
    - Type your notes, or paste them into the reviewer. Highlight key terms so that you can use them in Cloze and Flashcards mode.
 3. **Study.** Select a mode from the top bar of the reviewer: **Study**, **Cornell**, **Cloze**, **Flashcards**, or **Blurt**. For a quiz, click **Open** and answer the questions. The app saves your progress.
 4. **Export a PDF.** Click the PDF icon on a reviewer card in the library, or open the export dialog in a reviewer. Select a template and click **Export PDF**. Install `fpdf2` first (see [Optional extras](#optional-extras)). The app saves the PDF in `assets/exports/`.
