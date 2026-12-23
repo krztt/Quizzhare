@@ -1,5 +1,6 @@
 import asyncio
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -560,9 +561,12 @@ class PomodoroController:
 
 
 # ── Cloze Active Recall Mode ────────────────────────────────────────────────
+CLOZE_CONTENT_WIDTH = 860
+
+
 def _append_wrapped_words(target: list[ft.Control], text: str, font_size: int, color: str):
-	for word in text.split():
-		target.append(ft.Text(word, size=font_size, color=color))
+	for token in re.findall(r"\S+\s*|\s+", text):
+		target.append(ft.Text(token, size=font_size, color=color))
 
 
 class ClozeController:
@@ -591,7 +595,7 @@ class ClozeController:
 		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
 		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
 		warn_fg = paper_cfg.get("warn_fg", t.WARN)
-		card_width = min(860, max(280, content_width))
+		card_width = min(CLOZE_CONTENT_WIDTH, max(280, content_width))
 		all_entries: list[HighlightEntry] = []
 		for sec in sections:
 			sec.ensure_line_ids()
@@ -651,7 +655,7 @@ class ClozeController:
 			bgcolor=t.PANEL,
 			border_radius=12,
 			border=ft.Border.all(1, t.LINE),
-			width=min(980, content_width),
+			width=min(CLOZE_CONTENT_WIDTH, content_width),
 		)
 
 		controls: list[ft.Control] = [toolbar]
@@ -718,7 +722,7 @@ class ClozeController:
 						cursor = p_entry.end
 					if cursor < len(line):
 						_append_wrapped_words(row_items, line[cursor:], font_size, paper_cfg["text"])
-					sec_lines.append(ft.Row(row_items, wrap=True, spacing=4, run_spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+					sec_lines.append(ft.Row(row_items, wrap=True, spacing=0, run_spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 					if grade_bars:
 						sec_lines.append(ft.Row(grade_bars, wrap=True, spacing=6))
 				elif full_entry is not None:
@@ -805,13 +809,13 @@ class ClozeController:
 					ink=True,
 					on_click=lambda _: grade_entry(False),
 				),
-				ft.IconButton(
-					ft.Icons.VISIBILITY_OFF_OUTLINED,
-					icon_size=14,
-					tooltip="Hide blank again",
-					icon_color=paper_cfg["muted"],
-					on_click=lambda _, eid=entry.id: (self.revealed_ids.discard(eid), on_refresh()),
-				),
+									ft.IconButton(
+						ft.Icons.VISIBILITY_OFF_OUTLINED,
+						icon_size=14,
+						tooltip="Hide blank again",
+						icon_color=paper_cfg["muted"],
+						on_click=lambda _, eid=entry.id: (self.revealed_ids.discard(eid), self.grades.pop(eid, None), on_refresh()),
+					),
 			], spacing=4, run_spacing=4, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			padding=ft.Padding.only(left=8, right=2, top=2, bottom=2),
 			border_radius=8,
@@ -1114,7 +1118,7 @@ class FlashcardsController:
 		self.srs_map: dict[str, dict] = {}
 		self._loaded = False
 		self._last_card_count = -1
-		self._last_card_sig: tuple[str, ...] = ()
+		self._last_card_sig: tuple[tuple[str, str, str], ...] = ()
 
 	def reset(self):
 		self._last_card_count = -1
@@ -1139,7 +1143,20 @@ class FlashcardsController:
 		self.queue_index = 0
 		self.show_back = False
 		self._last_card_count = len(cards)
-		self._last_card_sig = tuple(card.id for card in cards)
+		self._last_card_sig = tuple((card.id, card.front, card.back) for card in cards)
+
+	def _sync_queue_text(self, cards: list[Flashcard]) -> bool:
+		"""Update queue card text in place; keep queue order and position."""
+		by_id = {card.id: card for card in cards}
+		if any(card.id not in by_id for card in self.queue):
+			return False
+		for queued in self.queue:
+			fresh = by_id[queued.id]
+			queued.front = fresh.front
+			queued.back = fresh.back
+			queued.tags = list(fresh.tags)
+			queued.section_id = fresh.section_id
+		return True
 
 	def handle_key(self, event: ft.KeyboardEvent, document: ParsedDocument, on_refresh, on_status) -> bool:
 		if not self.queue or self.queue_index >= len(self.queue):
@@ -1340,9 +1357,12 @@ class FlashcardsController:
 		content_width = max(280, content_width)
 		self._load_srs()
 		all_cards = document.get_study_cards(include_highlights=self.include_highlights)
-		sig = tuple(card.id for card in all_cards)
+		sig = tuple((card.id, card.front, card.back) for card in all_cards)
 		if self._last_card_count != len(all_cards) or self._last_card_sig != sig:
-			self._rebuild_queue(document)
+			if self._last_card_count == len(all_cards) and self._sync_queue_text(all_cards):
+				self._last_card_sig = sig
+			else:
+				self._rebuild_queue(document)
 		stats = srs_engine.summarize_deck(all_cards, self.srs_map)
 		engine_label = "FSRS" if srs_engine.backend_name() == "fsrs" else "Built-in SRS"
 
@@ -2386,6 +2406,9 @@ class FeynmanController:
 					existing = (target_sec.feynman_explanation or "").rstrip()
 					sep = "\n" if existing.strip() else ""
 					target_sec.feynman_explanation = f"{existing}{sep}{text}"
+					self._last_results.pop(target_sec.id, None)
+					self._cleared_missing.pop(target_sec.id, None)
+					target_sec.gap_flags = []
 					on_dirty()
 					lang_tag = f" ({detected})" if detected else ""
 					self.voice_note = f"Added transcript{lang_tag}. Edit anything or click Check gaps — no audio saved."
@@ -2471,6 +2494,9 @@ class FeynmanController:
 		# ── Plain-language explanation card ────────────────────────────────
 		def on_explanation_change(e):
 			sec.feynman_explanation = e.control.value or ""
+			self._last_results.pop(sec.id, None)
+			self._cleared_missing.pop(sec.id, None)
+			sec.gap_flags = []
 			on_dirty()
 
 		def run_gap_check(_):
@@ -2603,12 +2629,16 @@ class FeynmanController:
 					color=warn_fg,
 				))
 
-			for item in result["long_sentences"][:6]:
+			shown_sentences = result["long_sentences"][:6]
+			for item in shown_sentences:
 				gap_items.append(ft.Text(
 					f"• Long sentence ({item['count']} words) — try splitting: \"{item['preview']}\"",
 					size=12,
 					color=warn_fg,
 				))
+			hidden_sentences = len(result["long_sentences"]) - len(shown_sentences)
+			if hidden_sentences > 0:
+				gap_items.append(ft.Text(f"+{hidden_sentences} more long sentence(s).", size=12, color=warn_fg))
 
 			if result["undefined_acronyms"]:
 				gap_items.append(ft.Text("Undefined acronyms (define in parentheses):", size=12, weight=ft.FontWeight.W_600, color=danger_fg))

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import inspect
 import json
+import logging
 from pathlib import Path
 
 import flet as ft
@@ -68,6 +69,8 @@ REVIEWER_TEMPLATES: list[dict] = [
 
 _VALID_TEMPLATE_IDS = {item["id"] for item in REVIEWER_TEMPLATES}
 
+logger = logging.getLogger(__name__)
+
 
 # ── Data models & safe database adapters ───────────────────────────────────
 @dataclass
@@ -134,20 +137,26 @@ def _fetch_courses() -> list[CourseItem]:
 	return [c for c in (_normalize_course(r) for r in rows) if c is not None]
 
 
-def _fetch_materials(course_id: int | None = None) -> list[MaterialItem]:
+def _fetch_materials(course_id: int | None = None, on_error=None) -> list[MaterialItem]:
 	items: list[MaterialItem] = []
 	get_mats = getattr(database, "get_materials", None)
 	if callable(get_mats):
 		try:
-			params = inspect.signature(get_mats).parameters
-			if course_id is not None and len(params) >= 1:
-				raw = get_mats(course_id) or []
-			elif len(params) >= 1 and any(p.default is inspect.Parameter.empty for p in params.values()):
-				raw = get_mats(None) or []
-			else:
+			try:
+				params = inspect.signature(get_mats).parameters
+				if course_id is not None and len(params) >= 1:
+					raw = get_mats(course_id) or []
+				elif len(params) >= 1 and any(p.default is inspect.Parameter.empty for p in params.values()):
+					raw = get_mats(None) or []
+				else:
+					raw = get_mats() or []
+			except TypeError:
 				raw = get_mats() or []
-		except TypeError:
-			raw = get_mats() or []
+		except Exception as error:
+			logger.exception("Could not fetch materials from the database")
+			if on_error:
+				on_error(f"Could not load materials: {error}")
+			return []
 		items = [m for m in (_normalize_material(r) for r in raw) if m is not None]
 	else:
 		# Fallback if database.py only exposes type-specific getters
@@ -475,7 +484,7 @@ def open_new_reviewer_dialog(
 		ft.Container(
 			content=ft.Column(body_items, spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
 			width=dialog_w,
-			height=min(470, int((page.height or 720) * 0.72)),
+			height=max(200, min(470, int((page.height or 720) * 0.72))),
 		),
 		[
 			t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -597,7 +606,7 @@ def _open_add_question_dialog(page: ft.Page, file_path: str, on_added):
 		ft.Container(
 			content=ft.Column([q_type, q_prompt, q_answer, opts_col, err], spacing=8, scroll=ft.ScrollMode.AUTO, tight=True),
 			width=t.dialog_content_width(page, 420),
-			height=min(400, int((page.height or 720) * 0.7)),
+			height=max(200, min(400, int((page.height or 720) * 0.7))),
 		),
 		[
 			t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -801,7 +810,7 @@ def _build_builtin_quiz_view(page: ft.Page, file_path: str, on_close) -> ft.Cont
 	return layout
 
 
-def _load_quiz_view(page: ft.Page, file_path: str, on_close, on_status=None) -> ft.Control:
+def _load_quiz_view(page: ft.Page, file_path: str, on_close, on_status=None, on_add_question=None) -> ft.Control:
 	for mod_name in ("components.quiz_card", "components.quiz_viewer", "components.quiz_taker"):
 		try:
 			mod = __import__(mod_name, fromlist=["build_view"])
@@ -817,6 +826,8 @@ def _load_quiz_view(page: ft.Page, file_path: str, on_close, on_status=None) -> 
 			try:
 				params = inspect.signature(builder).parameters
 				kwargs = {"on_close": on_close} if "on_close" in params else {}
+				if "on_add_question" in params and on_add_question is not None:
+					kwargs["on_add_question"] = on_add_question
 				if "file_path" in params:
 					return builder(page, file_path=file_path, **kwargs)
 				return builder(page, file_path, **kwargs)
@@ -882,7 +893,7 @@ def main(page: ft.Page):
 
 	def refresh_data():
 		courses_cache[:] = _fetch_courses()
-		materials_cache[:] = _fetch_materials(None)
+		materials_cache[:] = _fetch_materials(None, on_error=show_status)
 		valid_course_ids = {c.id for c in courses_cache}
 		if selected_course_id[0] is not None and selected_course_id[0] not in valid_course_ids:
 			selected_course_id[0] = None
@@ -918,9 +929,18 @@ def main(page: ft.Page):
 		page.update()
 
 	def open_quiz_view(file_path: str):
+		def add_question_from_empty(_=None):
+			_open_add_question_dialog(page, file_path, lambda: open_quiz_view(file_path))
+
 		in_subview[0] = True
 		page.controls.clear()
-		page.add(_load_quiz_view(page, file_path, return_to_library, on_status=show_status))
+		page.add(_load_quiz_view(
+			page,
+			file_path,
+			return_to_library,
+			on_status=show_status,
+			on_add_question=add_question_from_empty,
+		))
 		page.update()
 
 	def open_material(item: MaterialItem):
@@ -1157,7 +1177,7 @@ def main(page: ft.Page):
 			ft.Container(
 				content=ft.Column([title_field, course_dd, first_q, first_a, err], spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
 				width=t.dialog_content_width(page, 420),
-				height=min(400, int((page.height or 720) * 0.7)),
+				height=max(200, min(400, int((page.height or 720) * 0.7))),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -1194,12 +1214,14 @@ def main(page: ft.Page):
 			if picked:
 				selected = picked[0]
 				chosen_path = getattr(selected, "path", None)
-				if chosen_path:
-					path_field.value = str(chosen_path)
-					if not (title_field.value or "").strip():
-						title_field.value = Path(chosen_path).stem
-					err.visible = False
-					page.update()
+				if not chosen_path:
+					show_status("Selected file does not have a readable local path — try copying it locally first.")
+					return
+				path_field.value = str(chosen_path)
+				if not (title_field.value or "").strip():
+					title_field.value = Path(chosen_path).stem
+				err.visible = False
+				page.update()
 
 		def confirm_import(_=None):
 			raw = (path_field.value or "").strip().strip('"')
@@ -1257,7 +1279,7 @@ def main(page: ft.Page):
 					err,
 				], spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
 				width=t.dialog_content_width(page, 480),
-				height=min(420, int((page.height or 720) * 0.72)),
+				height=max(200, min(420, int((page.height or 720) * 0.72))),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -1368,7 +1390,7 @@ def main(page: ft.Page):
 			content=ft.Container(
 				content=build_sidebar_content(in_sheet=True),
 				padding=16,
-				height=min(520, int((page.height or 720) * 0.78)),
+				height=max(200, min(520, int((page.height or 720) * 0.78))),
 				bgcolor=t.PANEL,
 			),
 			bgcolor=t.PANEL,

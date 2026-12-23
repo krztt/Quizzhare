@@ -76,20 +76,28 @@ def backend_name() -> str:
 
 
 def format_interval(delta_seconds: float) -> str:
-	secs = max(0, int(round(delta_seconds)))
-	if secs < 60:
-		return "<1m"
-	if secs < 3600:
-		return f"{max(1, round(secs / 60))}m"
-	if secs < 86400:
-		return f"{max(1, round(secs / 3600))}h"
-	days = secs / 86400.0
+	total_seconds = max(0.0, float(delta_seconds))
+	if total_seconds < 60:
+		return f"{max(1, round(total_seconds))}s"
+
+	minutes = round(total_seconds / 60)
+	if minutes < 60:
+		return f"{minutes}m"
+
+	hours = round(total_seconds / 3600)
+	if hours < 24:
+		return f"{hours}h"
+
+	days = round(total_seconds / 86400)
 	if days < 30:
-		return f"{max(1, round(days))}d"
-	if days < 365:
-		return f"{max(1, round(days / 30))}mo"
-	years = days / 365.0
-	return f"{years:.1f}y" if years < 10 else f"{round(years)}y"
+		return f"{days}d"
+
+	months = round(days / 30)
+	if months < 12:
+		return f"{months}mo"
+
+	years = round(days / 365)
+	return f"{max(1, years)}y"
 
 
 def _safe_int(obj: Any, attr: str, default: int = 0) -> int:

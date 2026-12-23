@@ -246,6 +246,7 @@ def build_view(
 	assets_dir = Path(__file__).parent.parent / "assets"
 	reviewers_dir = assets_dir / "reviewers"
 	exports_dir = assets_dir / "exports"
+	quizzes_dir = assets_dir / "quizzes"
 	reviewer_path = resolve_reviewer_path(file_path, reviewers_dir)
 	has_target_path = bool(file_path)
 
@@ -880,7 +881,8 @@ def build_view(
 						err_text.visible = True
 						page.update()
 						return
-					path = unique_file_path(exports_dir, title, ".json", fallback="Untitled quiz")
+					quizzes_dir.mkdir(parents=True, exist_ok=True)
+					path = unique_file_path(quizzes_dir, title, ".json", fallback="Untitled quiz")
 					save_quiz(title, [payload], str(path))
 					add_material(current_course_id, title, "quiz", str(path))
 					msg = f"Created quiz '{title}' with this highlight."
@@ -1543,7 +1545,7 @@ def build_view(
 			content=ft.Container(
 				content=build_drawer_content(in_sheet=True),
 				padding=14,
-				height=min(520, int((page.height or 720) * 0.75)),
+				height=max(200, min(520, int((page.height or 720) * 0.75))),
 				bgcolor=t.PANEL,
 			),
 			bgcolor=t.PANEL,
@@ -1672,11 +1674,12 @@ def build_view(
 
 	def _pagination_controls() -> list[ft.Control]:
 		is_bm = current_page[0] in document.bookmarks
+		max_pages = _max_pages()
 		items: list[ft.Control] = [
 			ft.Container(width=6),
 			t.icon_button(ft.Icons.CHEVRON_LEFT, "Previous page", lambda _: go_to_page(current_page[0] - 1), disabled=current_page[0] <= 1),
-			ft.Text(f"p.{current_page[0]}/{len(document.sections)}", size=12, color=t.MUTED),
-			t.icon_button(ft.Icons.CHEVRON_RIGHT, "Next page", lambda _: go_to_page(current_page[0] + 1), disabled=current_page[0] >= len(document.sections)),
+			ft.Text(f"p.{current_page[0]}/{max_pages}", size=12, color=t.MUTED),
+			t.icon_button(ft.Icons.CHEVRON_RIGHT, "Next page", lambda _: go_to_page(current_page[0] + 1), disabled=current_page[0] >= max_pages),
 			t.icon_button(
 				ft.Icons.BOOKMARK if is_bm else ft.Icons.BOOKMARK_BORDER,
 				"Bookmark page",

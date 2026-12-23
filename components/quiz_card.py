@@ -6,7 +6,7 @@ import theme as t
 from file_handler import parse_quiz
 
 
-def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
+def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=None) -> ft.Control:
 	narrow = [(page.width or 1000) < 720]
 	prev_on_resize = page.on_resize
 
@@ -42,6 +42,12 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 		header_controls.append(ft.Column([
 			ft.Text(quiz["title"], size=22, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
 		], spacing=0, expand=True))
+		empty_actions: list[ft.Control] = []
+		if on_add_question:
+			empty_actions.append(t.primary_button("Add question", ft.Icons.ADD, on_add_question))
+		if on_close:
+			empty_actions.append(t.secondary_button("Back to course", ft.Icons.ARROW_BACK, close_view))
+		empty_action = ft.Row(empty_actions, spacing=10, alignment=ft.MainAxisAlignment.CENTER, wrap=True) if empty_actions else None
 		return ft.Column([
 			ft.Row(header_controls, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			ft.Container(height=4),
@@ -49,7 +55,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 				ft.Icons.QUIZ_OUTLINED,
 				"No questions yet",
 				"Add questions to this quiz file, then open it again.",
-				action=t.secondary_button("Back to course", ft.Icons.ARROW_BACK, close_view) if on_close else None,
+				action=empty_action,
 			),
 		], expand=True, spacing=12, scroll=ft.ScrollMode.AUTO)
 
@@ -89,7 +95,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 					marker.icon, marker.color = ft.Icons.CANCEL, t.DANGER
 				else:
 					tile.bgcolor, tile.border = t.PANEL, ft.Border.all(1.5, t.LINE)
-					marker.icon, marker.color = ft.Icons.RADIO_BUTTON_UNCHECKED, t.LINE
+					marker.icon, marker.color = ft.Icons.RADIO_BUTTON_UNCHECKED, t.MUTED
 			elif is_selected:
 				tile.bgcolor, tile.border = t.PRIMARY_SOFT, ft.Border.all(1.5, t.PRIMARY)
 				marker.icon, marker.color = ft.Icons.RADIO_BUTTON_CHECKED, t.PRIMARY
@@ -107,7 +113,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 	def make_option(idx, option):
 		marker = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, color=t.MUTED, size=22)
 		tile = ft.Container(
-			content=ft.Row([marker, ft.Text(option, size=15, color=t.TEXT, expand=True)], spacing=12),
+			content=ft.Row([marker, ft.Text(option, size=15, color=t.TEXT, expand=True, selectable=True)], spacing=12),
 			padding=ft.Padding.symmetric(horizontal=16, vertical=14),
 			border_radius=12,
 			bgcolor=t.PANEL,
@@ -153,7 +159,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 					ft.Icon(ft.Icons.CANCEL, color=t.DANGER),
 					ft.Column([
 						ft.Text("Not quite", weight=ft.FontWeight.W_600, color=t.DANGER),
-						ft.Text(f"Correct answer: {correct_answer}", size=13, color=t.TEXT),
+						ft.Text(f"Correct answer: {correct_answer}", size=13, color=t.TEXT, selectable=True),
 					], spacing=2, expand=True),
 				], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START)
 
@@ -204,7 +210,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None) -> ft.Control:
 
 		screen[0] = "question"
 		results_surface[0] = None
-		question_text[0] = ft.Text(question["question"], size=19 if narrow[0] else 22, weight=ft.FontWeight.W_600, color=t.TEXT)
+		question_text[0] = ft.Text(question["question"], size=19 if narrow[0] else 22, weight=ft.FontWeight.W_600, color=t.TEXT, selectable=True)
 		question_surface[0] = t.surface(
 			question_text[0],
 			padding=16 if narrow[0] else 24,

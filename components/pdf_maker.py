@@ -274,19 +274,23 @@ def _build_pdf_class():
 			x = self.l_margin
 			y = self.t_margin
 			w = self.usable_width()
-			self.set_fill_color(*_BRAND_RGB)
-			self.rect(x, y, w, 24, style="F")
-			self.set_xy(x + 6, y + 4)
 			self.use_font("B", 15)
+			title_lines = self.wrap_lines(self.doc_title, w - 12) or [""]
+			title_line_h = 7.0
+			title_h = len(title_lines) * title_line_h
+			banner_h = max(24.0, title_h + 13.5)
+			self.set_fill_color(*_BRAND_RGB)
+			self.rect(x, y, w, banner_h, style="F")
 			self.set_text_color(255, 255, 255)
-			title_lines = self.wrap_lines(self.doc_title, w - 12)
-			self.cell(w - 12, 7, title_lines[0], new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-			self.set_xy(x + 6, y + 12.5)
+			for idx, line in enumerate(title_lines):
+				self.set_xy(x + 6, y + 4 + idx * title_line_h)
+				self.cell(w - 12, title_line_h, line)
+			self.set_xy(x + 6, y + 4 + title_h + 1.5)
 			self.use_font("", 9.5)
 			self.set_text_color(228, 233, 255)
 			self.cell(w - 12, 5.5, self.txt(subtitle))
 
-			meta_y = y + 26
+			meta_y = y + banner_h + 2
 			if meta_items:
 				self.set_xy(x, meta_y)
 				self.use_font("", 8.5)
@@ -299,21 +303,24 @@ def _build_pdf_class():
 			self.set_y(meta_y + 5)
 
 		def draw_section_heading(self, heading: str):
-			if self.get_y() + 18 > self.bottom_limit():
+			w = self.usable_width()
+			self.use_font("B", 11.5)
+			lines = self.wrap_lines(heading, w - 8) or [""]
+			line_h = 5.5
+			rect_h = max(8.5, len(lines) * line_h + 3.0)
+			if self.get_y() + 2 + rect_h + 2 > self.bottom_limit():
 				self.add_page()
 			x = self.l_margin
 			y = self.get_y() + 2
-			w = self.usable_width()
 			self.set_fill_color(*_SOFT_BG_RGB)
-			self.rect(x, y, w, 8.5, style="F")
+			self.rect(x, y, w, rect_h, style="F")
 			self.set_fill_color(*_BRAND_RGB)
-			self.rect(x, y, 2.5, 8.5, style="F")
-			self.set_xy(x + 5, y + 1.5)
-			self.use_font("B", 11.5)
+			self.rect(x, y, 2.5, rect_h, style="F")
 			self.set_text_color(*_INK_RGB)
-			first_line = self.wrap_lines(heading, w - 8)[0]
-			self.cell(w - 8, 5.5, first_line)
-			self.set_y(y + 11.5)
+			for idx, line in enumerate(lines):
+				self.set_xy(x + 5, y + 1.5 + idx * line_h)
+				self.cell(w - 8, line_h, line)
+			self.set_y(y + rect_h + 3)
 
 	return _StudyPDF
 
@@ -413,46 +420,74 @@ def _render_classic(pdf, document: ParsedDocument, options: PdfExportOptions):
 					else:
 						callout_text = f'Highlight: "{entry.quote.strip()}"'
 					pdf.use_font("I", 8.8)
+					c_line_h = line_h * 0.88
 					c_lines = pdf.wrap_lines(callout_text, w - 14)
-					c_h = len(c_lines) * (line_h * 0.88) + 3.0
-					if pdf.get_y() + c_h > pdf.bottom_limit():
-						pdf.add_page()
-					y0 = pdf.get_y() + 0.8
-					pdf.set_fill_color(*_SOFT_BG_RGB)
-					pdf.rect(pdf.l_margin + 4, y0, w - 5, c_h, style="F")
-					pdf.set_fill_color(*accent_rgb)
-					pdf.rect(pdf.l_margin + 4, y0, 1.6, c_h, style="F")
-					pdf.set_text_color(*_MUTED_RGB)
-					cur_y = y0 + 1.4
-					for c_line in c_lines:
-						pdf.set_xy(pdf.l_margin + 7.5, cur_y)
-						pdf.cell(w - 11, line_h * 0.88, c_line)
-						cur_y += line_h * 0.88
-					pdf.set_y(y0 + c_h + 1.5)
+					remaining = list(c_lines)
+					while remaining:
+						if pdf.get_y() + c_line_h + 3.0 > pdf.bottom_limit():
+							pdf.add_page()
+						y0 = pdf.get_y() + 0.8
+						avail = pdf.bottom_limit() - y0 - 1.5
+						fit = max(1, int(avail // c_line_h))
+						chunk = remaining[:fit]
+						remaining = remaining[fit:]
+						c_h = len(chunk) * c_line_h + 3.0
+						pdf.set_fill_color(*_SOFT_BG_RGB)
+						pdf.rect(pdf.l_margin + 4, y0, w - 5, c_h, style="F")
+						pdf.set_fill_color(*accent_rgb)
+						pdf.rect(pdf.l_margin + 4, y0, 1.6, c_h, style="F")
+						pdf.set_text_color(*_MUTED_RGB)
+						pdf.use_font("I", 8.8)
+						cur_y = y0 + 1.4
+						for c_line in chunk:
+							pdf.set_xy(pdf.l_margin + 7.5, cur_y)
+							pdf.cell(w - 11, c_line_h, c_line)
+							cur_y += c_line_h
+						pdf.set_y(y0 + c_h + 1.5)
+						if remaining:
+							pdf.add_page()
 			pdf.ln(1.2)
 
 		if section.summary.strip():
 			pdf.use_font("", 9.0)
 			s_lines = pdf.wrap_lines(section.summary.strip(), w - 10)
-			s_h = len(s_lines) * 4.6 + 8.5
-			if pdf.get_y() + s_h > pdf.bottom_limit():
-				pdf.add_page()
-			y0 = pdf.get_y() + 2
-			pdf.set_fill_color(*_SOFT_BG_RGB)
-			pdf.set_draw_color(*_BORDER_RGB)
-			pdf.rect(pdf.l_margin, y0, w, s_h, style="DF")
-			pdf.set_xy(pdf.l_margin + 3.5, y0 + 1.5)
-			pdf.use_font("B", 8.0)
-			pdf.set_text_color(*_BRAND_RGB)
-			pdf.cell(w - 7, 4.5, pdf.txt("SECTION SUMMARY"))
-			cur_y = y0 + 6.5
-			pdf.use_font("", 9.0)
-			pdf.set_text_color(*_INK_RGB)
-			for s_line in s_lines:
-				pdf.set_xy(pdf.l_margin + 3.5, cur_y)
-				pdf.cell(w - 7, 4.6, s_line)
-				cur_y += 4.6
-			pdf.set_y(y0 + s_h + 3)
+			remaining = list(s_lines)
+			first_slice = True
+			while first_slice or remaining:
+				if pdf.get_y() + (14 if first_slice else 10) > pdf.bottom_limit():
+					pdf.add_page()
+				y0 = pdf.get_y() + 2
+				avail = pdf.bottom_limit() - y0
+				head_h = 6.5 if first_slice else 1.5
+				fit = max(0, int((avail - head_h - 2.0) // 4.6))
+				if remaining and fit < 1:
+					pdf.add_page()
+					y0 = pdf.get_y() + 2
+					avail = pdf.bottom_limit() - y0
+					fit = max(1, int((avail - head_h - 2.0) // 4.6))
+				chunk = remaining[:fit]
+				remaining = remaining[fit:]
+				s_h = len(chunk) * 4.6 + (8.5 if first_slice else 3.0)
+				pdf.set_fill_color(*_SOFT_BG_RGB)
+				pdf.set_draw_color(*_BORDER_RGB)
+				pdf.rect(pdf.l_margin, y0, w, s_h, style="DF")
+				cur_y = y0 + 1.5
+				if first_slice:
+					pdf.set_xy(pdf.l_margin + 3.5, cur_y)
+					pdf.use_font("B", 8.0)
+					pdf.set_text_color(*_BRAND_RGB)
+					pdf.cell(w - 7, 4.5, pdf.txt("SECTION SUMMARY"))
+					cur_y = y0 + 6.5
+				pdf.use_font("", 9.0)
+				pdf.set_text_color(*_INK_RGB)
+				for s_line in chunk:
+					pdf.set_xy(pdf.l_margin + 3.5, cur_y)
+					pdf.cell(w - 7, 4.6, s_line)
+					cur_y += 4.6
+				pdf.set_y(y0 + s_h + 3)
+				if remaining:
+					pdf.add_page()
+				first_slice = False
 
 	if options.include_highlight_appendix and (document.all_entries() or document.page_notes or document.bookmarks):
 		pdf.add_page()
@@ -481,28 +516,35 @@ def _render_classic(pdf, document: ParsedDocument, options: PdfExportOptions):
 			pdf.use_font("", 9.0)
 			q_lines = pdf.wrap_lines(label, w - 8)
 			n_lines = pdf.wrap_lines(f"Note: {entry.note.strip()}", w - 8) if entry.note.strip() else []
-			box_h = (len(q_lines) + len(n_lines)) * 4.6 + 4.0
-			if pdf.get_y() + box_h > pdf.bottom_limit():
-				pdf.add_page()
-			y0 = pdf.get_y() + 1
-			pdf.set_fill_color(*fill_rgb)
-			pdf.rect(pdf.l_margin, y0, w, box_h, style="F")
-			pdf.set_fill_color(*accent_rgb)
-			pdf.rect(pdf.l_margin, y0, 1.8, box_h, style="F")
-			cur_y = y0 + 2
-			pdf.set_text_color(*_INK_RGB)
-			pdf.use_font("", 9.0)
-			for ql in q_lines:
-				pdf.set_xy(pdf.l_margin + 4, cur_y)
-				pdf.cell(w - 6, 4.6, ql)
-				cur_y += 4.6
-			pdf.set_text_color(*_MUTED_RGB)
-			pdf.use_font("I", 8.5)
-			for nl in n_lines:
-				pdf.set_xy(pdf.l_margin + 4, cur_y)
-				pdf.cell(w - 6, 4.6, nl)
-				cur_y += 4.6
-			pdf.set_y(y0 + box_h + 1.5)
+			combined = [(ql, False) for ql in q_lines] + [(nl, True) for nl in n_lines]
+			remaining = combined
+			while remaining:
+				if pdf.get_y() + 7 > pdf.bottom_limit():
+					pdf.add_page()
+				y0 = pdf.get_y() + 1
+				avail = pdf.bottom_limit() - y0 - 2
+				fit = max(1, int(avail // 4.6))
+				chunk = remaining[:fit]
+				remaining = remaining[fit:]
+				box_h = len(chunk) * 4.6 + 4.0
+				pdf.set_fill_color(*fill_rgb)
+				pdf.rect(pdf.l_margin, y0, w, box_h, style="F")
+				pdf.set_fill_color(*accent_rgb)
+				pdf.rect(pdf.l_margin, y0, 1.8, box_h, style="F")
+				cur_y = y0 + 2
+				for line_text, is_note in chunk:
+					if is_note:
+						pdf.set_text_color(*_MUTED_RGB)
+						pdf.use_font("I", 8.5)
+					else:
+						pdf.set_text_color(*_INK_RGB)
+						pdf.use_font("", 9.0)
+					pdf.set_xy(pdf.l_margin + 4, cur_y)
+					pdf.cell(w - 6, 4.6, line_text)
+					cur_y += 4.6
+				pdf.set_y(y0 + box_h + 1.5)
+				if remaining:
+					pdf.add_page()
 
 
 def _draw_cornell_column_header(pdf, x: float, y: float, cue_w: float, notes_w: float, heading: str):
@@ -676,34 +718,64 @@ def _render_cornell(pdf, document: ParsedDocument, options: PdfExportOptions):
 		summary_text = section.summary.strip()
 		pdf.use_font("", 9.0)
 		s_lines = pdf.wrap_lines(summary_text, w - 8) if summary_text else []
-		summary_h = max(24.0, len(s_lines) * 4.8 + 10.0)
-		if pdf.get_y() + summary_h > pdf.bottom_limit():
-			pdf.add_page()
-		s_top = pdf.get_y()
-		pdf.set_fill_color(*_SOFT_BG_RGB)
-		pdf.set_draw_color(*_BORDER_RGB)
-		pdf.set_line_width(0.35)
-		pdf.rect(x, s_top, w, summary_h, style="DF")
-		pdf.set_xy(x + 3, s_top + 1.8)
-		pdf.use_font("B", 8.0)
-		pdf.set_text_color(*_BRAND_RGB)
-		pdf.cell(w - 6, 4, pdf.txt("SUMMARY"))
 		if s_lines:
-			cur_y = s_top + 6.5
-			pdf.use_font("", 9.0)
-			pdf.set_text_color(*_INK_RGB)
-			for sl in s_lines:
-				if cur_y + 4.8 > s_top + summary_h - 1:
-					break
-				pdf.set_xy(x + 3, cur_y)
-				pdf.cell(w - 6, 4.8, sl)
-				cur_y += 4.8
+			remaining = list(s_lines)
+			first_slice = True
+			while first_slice or remaining:
+				if pdf.get_y() + (24 if first_slice else 12) > pdf.bottom_limit():
+					pdf.add_page()
+				s_top = pdf.get_y()
+				avail = pdf.bottom_limit() - s_top - 2
+				head_h = 6.5 if first_slice else 2.0
+				fit = max(0, int((avail - head_h - 2.0) // 4.8))
+				if remaining and fit < 1:
+					pdf.add_page()
+					s_top = pdf.get_y()
+					avail = pdf.bottom_limit() - s_top - 2
+					fit = max(1, int((avail - head_h - 2.0) // 4.8))
+				chunk = remaining[:fit]
+				remaining = remaining[fit:]
+				summary_h = max(24.0, len(chunk) * 4.8 + 10.0) if first_slice else len(chunk) * 4.8 + 4.0
+				pdf.set_fill_color(*_SOFT_BG_RGB)
+				pdf.set_draw_color(*_BORDER_RGB)
+				pdf.set_line_width(0.35)
+				pdf.rect(x, s_top, w, summary_h, style="DF")
+				if first_slice:
+					pdf.set_xy(x + 3, s_top + 1.8)
+					pdf.use_font("B", 8.0)
+					pdf.set_text_color(*_BRAND_RGB)
+					pdf.cell(w - 6, 4, pdf.txt("SUMMARY"))
+					cur_y = s_top + 6.5
+				else:
+					cur_y = s_top + 2.0
+				pdf.use_font("", 9.0)
+				pdf.set_text_color(*_INK_RGB)
+				for sl in chunk:
+					pdf.set_xy(x + 3, cur_y)
+					pdf.cell(w - 6, 4.8, sl)
+					cur_y += 4.8
+				pdf.set_y(s_top + summary_h + 6)
+				if remaining:
+					pdf.add_page()
+				first_slice = False
 		else:
+			summary_h = 24.0
+			if pdf.get_y() + summary_h > pdf.bottom_limit():
+				pdf.add_page()
+			s_top = pdf.get_y()
+			pdf.set_fill_color(*_SOFT_BG_RGB)
+			pdf.set_draw_color(*_BORDER_RGB)
+			pdf.set_line_width(0.35)
+			pdf.rect(x, s_top, w, summary_h, style="DF")
+			pdf.set_xy(x + 3, s_top + 1.8)
+			pdf.use_font("B", 8.0)
+			pdf.set_text_color(*_BRAND_RGB)
+			pdf.cell(w - 6, 4, pdf.txt("SUMMARY"))
 			pdf.set_draw_color(210, 215, 226)
 			pdf.set_line_width(0.2)
 			for offset in (11.5, 18.0):
 				pdf.line(x + 3.5, s_top + offset, x + w - 3.5, s_top + offset)
-		pdf.set_y(s_top + summary_h + 6)
+			pdf.set_y(s_top + summary_h + 6)
 
 
 def _cloze_blank_label(number: int, target_text: str) -> str:
@@ -825,6 +897,8 @@ def _render_cloze(pdf, document: ParsedDocument, options: PdfExportOptions):
 			pdf.use_font("", 9.0)
 			b_lines = pdf.wrap_lines(bank_text, w - 10)
 			b_h = len(b_lines) * 5.0 + (14.5 if skipped_long else 10.0)
+			if pdf.get_y() + b_h > pdf.bottom_limit():
+				pdf.add_page()
 			y0 = pdf.get_y()
 			pdf.set_fill_color(*_SOFT_BG_RGB)
 			pdf.set_draw_color(*_BRAND_RGB)
@@ -862,11 +936,10 @@ def _render_cloze(pdf, document: ParsedDocument, options: PdfExportOptions):
 			if is_full:
 				pdf.set_draw_color(205, 210, 222)
 				pdf.set_line_width(0.25)
-				for _ in range(1):
-					y_rule = pdf.get_y() + 4.5
-					if y_rule < pdf.bottom_limit():
-						pdf.line(pdf.l_margin + 6, y_rule, pdf.l_margin + w - 4, y_rule)
-						pdf.set_y(y_rule + 2.5)
+				y_rule = pdf.get_y() + 4.5
+				if y_rule < pdf.bottom_limit():
+					pdf.line(pdf.l_margin + 6, y_rule, pdf.l_margin + w - 4, y_rule)
+					pdf.set_y(y_rule + 2.5)
 			else:
 				pdf.ln(1.3)
 
