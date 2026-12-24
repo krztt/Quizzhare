@@ -303,3 +303,77 @@ def detect_feynman_gaps(
 		"source_label": term_check["source_label"],
 		"flags": flags,
 	}
+
+
+# ── SQ3R offline heading helpers ───────────────────────────────────────────
+_HEADING_NUM_RE = re.compile(
+	r"^\s*(?:\(?\d+(?:\.\d+)*[\).:-]?|[ivxlcdm]+[\).]|[a-h][\).])\s+",
+	re.IGNORECASE,
+)
+_QUESTION_STARTERS = frozenset({
+	"what", "how", "why", "when", "where", "who", "which", "is", "are",
+	"does", "do", "can", "explain", "describe", "define", "list", "compare",
+})
+
+
+def strip_heading_number(text: str) -> str:
+	clean = _HEADING_NUM_RE.sub("", str(text or "").strip())
+	return re.sub(r"\s+", " ", clean).strip(" :–—-•")
+
+
+def is_heading_like(line: str) -> bool:
+	"""Return True for short title-case/uppercase/numbered heading lines."""
+	text = re.sub(r"\s+", " ", str(line or "").strip())
+	if not text or len(text) > 80:
+		return False
+	if text.endswith((".", "?", "!", ",", ";")):
+		return False
+	words = re.findall(r"[A-Za-z][A-Za-z0-9'-]*", text)
+	if not words:
+		return False
+	if _HEADING_NUM_RE.match(text) and len(words) >= 2:
+		return True
+	if text.isupper():
+		return True
+	if len(words) > 10:
+		return False
+	caps = sum(1 for word in words if word[0].isupper())
+	return caps >= max(1, int(len(words) * 0.6))
+
+
+def collect_heading_lines(section: Any, limit: int = 8) -> list[str]:
+	"""Return the section heading plus heading-like lines, deduplicated."""
+	candidates: list[str] = []
+	heading = str(_get(section, "heading", "") or "").strip()
+	if heading:
+		candidates.append(heading)
+	for line in _section_lines(section):
+		if is_heading_like(line):
+			candidates.append(line)
+	result: list[str] = []
+	seen: set[str] = set()
+	for raw in candidates:
+		clean = strip_heading_number(raw) or raw.strip()
+		key = clean.casefold()
+		if clean and key not in seen:
+			seen.add(key)
+			result.append(clean)
+		if len(result) >= max(1, limit):
+			break
+	return result
+
+
+def heading_to_question(text: str) -> str:
+	"""Convert a heading into an offline study question starter."""
+	clean = strip_heading_number(text)
+	if not clean:
+		return ""
+	low = clean.casefold()
+	first = re.split(r"\s+", low)[0]
+	if first in _QUESTION_STARTERS:
+		return clean if clean.endswith("?") else f"{clean}?"
+	if any(key in low for key in ("process", "steps", "cycle", "method", "mechanism", "procedure", "stages")):
+		return f"How does {clean} work?"
+	if any(key in low for key in ("types", "kinds", "classification", "categories")):
+		return f"What are {clean}?"
+	return f"What is {clean}?"

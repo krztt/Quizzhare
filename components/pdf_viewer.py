@@ -14,6 +14,7 @@ from components.study_modes import (
 	FeynmanController,
 	FlashcardsController,
 	PomodoroController,
+	SQ3RController,
 	open_pdf_export_dialog,
 )
 from database import (
@@ -53,6 +54,7 @@ _MODE_META = [
 	("cards", "Flashcards", ft.Icons.STYLE_OUTLINED),
 	("blurt", "Blurting", ft.Icons.RECORD_VOICE_OVER_OUTLINED),
 	("feynman", "Feynman Mode", ft.Icons.SCHOOL_OUTLINED),
+	("sq3r", "SQ3R", ft.Icons.MENU_BOOK_OUTLINED),
 ]
 _VALID_MODES = {mode_id for mode_id, _, _ in _MODE_META}
 
@@ -330,6 +332,12 @@ def build_view(
 	cards_ctrl = FlashcardsController(page, material_id)
 	blurt_ctrl = BlurtController(page, material_id)
 	feynman_ctrl = FeynmanController(page, material_id)
+	sq3r_ctrl = SQ3RController(
+		page,
+		material_id,
+		quizzes_dir=quizzes_dir,
+		course_id_getter=lambda: _current_course_id(),
+	)
 
 	# Preserve & restore page-level handlers cleanly
 	prev_on_resize = page.on_resize
@@ -559,6 +567,7 @@ def build_view(
 		pomodoro.dispose()
 		blurt_ctrl.dispose()
 		feynman_ctrl.dispose()
+		sq3r_ctrl.dispose()
 		persist_progress()
 		page.on_resize = prev_on_resize
 		page.on_keyboard_event = prev_on_keyboard
@@ -675,6 +684,7 @@ def build_view(
 		content_field_refs.clear()
 		cards_ctrl.reset()
 		feynman_ctrl.reset()
+		sq3r_ctrl.reset()
 		blurt_ctrl.reset()
 		cloze_ctrl.reset()
 		cornell_ctrl.reset()
@@ -1034,6 +1044,8 @@ def build_view(
 			blurt_ctrl.stop_if_recording()
 		if view_mode[0] == "feynman" and mode != "feynman":
 			feynman_ctrl.stop_if_recording()
+		if view_mode[0] == "sq3r" and mode != "sq3r":
+			sq3r_ctrl.stop_if_recording()
 		view_mode[0] = mode
 		if mode != "study":
 			edit_mode[0] = False
@@ -1049,6 +1061,7 @@ def build_view(
 			"cards": "Flashcards (FSRS): click card or press Space to flip, then rate 1–4.",
 			"blurt": "Blurting: write or speak what you recall, then check missing terms from the material.",
 			"feynman": "Feynman mode: explain the section in plain words, then check for jargon and gaps.",
+			"sq3r": "SQ3R: Survey, Question, Read, Recite, Review — then send missed questions to Quiz or Flashcards.",
 		}
 		set_status(mode_hints.get(mode, ""))
 		render_all()
@@ -1292,6 +1305,7 @@ def build_view(
 		def _do_delete():
 			if section in document.sections:
 				document.sections.remove(section)
+			sq3r_ctrl.forget_section(section.id)
 			content_field_refs.pop(id(section), None)
 			section_edit_baselines.pop(id(section), None)
 			pending_selection.clear()
@@ -1326,13 +1340,16 @@ def build_view(
 			idx = document.sections.index(section) if section in document.sections else 0
 			current_page[0] = idx + 1
 		feynman_ctrl.section_id = section.id
+		sq3r_ctrl.section_id = section.id
 		if blurt_ctrl.scope_id != "__all__":
 			blurt_ctrl.scope_id = section.id
-		if line_id is not None and view_mode[0] in {"page", "cards", "blurt", "feynman"}:
+		if line_id is not None and view_mode[0] in {"page", "cards", "blurt", "feynman", "sq3r"}:
 			if view_mode[0] == "blurt":
 				blurt_ctrl.stop_if_recording()
 			elif view_mode[0] == "feynman":
 				feynman_ctrl.stop_if_recording()
+			elif view_mode[0] == "sq3r":
+				sq3r_ctrl.stop_if_recording()
 			view_mode[0] = "study"
 		persist_progress()
 		render_all()
@@ -2100,6 +2117,20 @@ def build_view(
 			workspace_panel.content = content_area
 			active_secs = [sec for _, sec in _active_study_sections()]
 			content_area.controls = feynman_ctrl.build(
+				document,
+				active_secs,
+				paper_cfg,
+				font_size[0],
+				narrow[0],
+				on_dirty=lambda: set_dirty(True, update_now=True),
+				on_refresh=render_content_only,
+				on_status=lambda msg: set_status(msg, update_now=True),
+				content_width=content_width,
+			)
+		elif view_mode[0] == "sq3r":
+			workspace_panel.content = content_area
+			active_secs = [sec for _, sec in _active_study_sections()]
+			content_area.controls = sq3r_ctrl.build(
 				document,
 				active_secs,
 				paper_cfg,

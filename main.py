@@ -872,7 +872,7 @@ def main(page: ft.Page):
 	)
 	topbar_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 	topbar_actions_row = ft.Row(spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
-	topbar_host = ft.Column([topbar_row], spacing=8)
+	topbar_host = ft.Column([topbar_row], spacing=6)
 	filter_row = ft.Container()
 	stats_row = ft.Row(spacing=10, wrap=True)
 	grid_area = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO)
@@ -1401,20 +1401,13 @@ def main(page: ft.Page):
 	def _stat_card(label: str, value: int, icon_name, color: str, expand=None) -> ft.Container:
 		return ft.Container(
 			content=ft.Row([
-				ft.Container(
-					content=ft.Icon(icon_name, size=18, color=color),
-					padding=8,
-					border_radius=10,
-					bgcolor=t.alpha(color, 0.14),
-				),
-				ft.Column([
-					ft.Text(str(value), size=16, weight=ft.FontWeight.W_700, color=t.TEXT),
-					ft.Text(label, size=11, color=t.MUTED),
-				], spacing=0),
-			], spacing=10, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+				ft.Icon(icon_name, size=15, color=color),
+				ft.Text(str(value), size=13, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Text(label, size=12, color=t.MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+			], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=10, vertical=6),
 			bgcolor=t.PANEL,
-			border_radius=12,
+			border_radius=10,
 			border=ft.Border.all(1, t.LINE),
 			expand=expand,
 		)
@@ -1686,7 +1679,7 @@ def main(page: ft.Page):
 		[
 			ft.Container(
 				content=topbar_host,
-				padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+				padding=ft.Padding.symmetric(horizontal=12, vertical=8),
 				bgcolor=t.PANEL,
 				border_radius=14,
 				border=ft.Border.all(1, t.LINE),

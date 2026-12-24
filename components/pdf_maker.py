@@ -7,6 +7,7 @@ import re
 import tempfile
 
 from file_handler import DocumentSection, HighlightEntry, ParsedDocument, sanitize_filename
+from components.comprehension_helpers import collect_heading_lines, heading_to_question
 
 PDF_TEMPLATES = (
 	{
@@ -28,6 +29,11 @@ PDF_TEMPLATES = (
 		"id": "cards",
 		"label": "Printable Flashcard Grid",
 		"description": "Cut-out flashcards aligned for duplex (long-edge) printing or single-sided fold-in-half sheets.",
+	},
+	{
+		"id": "sq3r",
+		"label": "SQ3R Workbook",
+		"description": "Survey lines, question prompts with answer space, recite summary boxes, and a review checklist.",
 	},
 )
 
@@ -421,8 +427,7 @@ def _render_classic(pdf, document: ParsedDocument, options: PdfExportOptions):
 						callout_text = f'Highlight: "{entry.quote.strip()}"'
 					pdf.use_font("I", 8.8)
 					c_line_h = line_h * 0.88
-					c_lines = pdf.wrap_lines(callout_text, w - 14)
-					remaining = list(c_lines)
+					remaining = pdf.wrap_lines(callout_text, w - 14)
 					while remaining:
 						if pdf.get_y() + c_line_h + 3.0 > pdf.bottom_limit():
 							pdf.add_page()
@@ -437,7 +442,6 @@ def _render_classic(pdf, document: ParsedDocument, options: PdfExportOptions):
 						pdf.set_fill_color(*accent_rgb)
 						pdf.rect(pdf.l_margin + 4, y0, 1.6, c_h, style="F")
 						pdf.set_text_color(*_MUTED_RGB)
-						pdf.use_font("I", 8.8)
 						cur_y = y0 + 1.4
 						for c_line in chunk:
 							pdf.set_xy(pdf.l_margin + 7.5, cur_y)
@@ -450,21 +454,15 @@ def _render_classic(pdf, document: ParsedDocument, options: PdfExportOptions):
 
 		if section.summary.strip():
 			pdf.use_font("", 9.0)
-			s_lines = pdf.wrap_lines(section.summary.strip(), w - 10)
-			remaining = list(s_lines)
+			remaining = pdf.wrap_lines(section.summary.strip(), w - 10)
 			first_slice = True
-			while first_slice or remaining:
+			while remaining:
 				if pdf.get_y() + (14 if first_slice else 10) > pdf.bottom_limit():
 					pdf.add_page()
 				y0 = pdf.get_y() + 2
 				avail = pdf.bottom_limit() - y0
 				head_h = 6.5 if first_slice else 1.5
-				fit = max(0, int((avail - head_h - 2.0) // 4.6))
-				if remaining and fit < 1:
-					pdf.add_page()
-					y0 = pdf.get_y() + 2
-					avail = pdf.bottom_limit() - y0
-					fit = max(1, int((avail - head_h - 2.0) // 4.6))
+				fit = max(1, int((avail - head_h - 2.0) // 4.6))
 				chunk = remaining[:fit]
 				remaining = remaining[fit:]
 				s_h = len(chunk) * 4.6 + (8.5 if first_slice else 3.0)
@@ -717,22 +715,16 @@ def _render_cornell(pdf, document: ParsedDocument, options: PdfExportOptions):
 		# Draw Summary box at bottom of section
 		summary_text = section.summary.strip()
 		pdf.use_font("", 9.0)
-		s_lines = pdf.wrap_lines(summary_text, w - 8) if summary_text else []
-		if s_lines:
-			remaining = list(s_lines)
+		remaining = pdf.wrap_lines(summary_text, w - 8) if summary_text else []
+		if remaining:
 			first_slice = True
-			while first_slice or remaining:
+			while remaining:
 				if pdf.get_y() + (24 if first_slice else 12) > pdf.bottom_limit():
 					pdf.add_page()
 				s_top = pdf.get_y()
 				avail = pdf.bottom_limit() - s_top - 2
 				head_h = 6.5 if first_slice else 2.0
-				fit = max(0, int((avail - head_h - 2.0) // 4.8))
-				if remaining and fit < 1:
-					pdf.add_page()
-					s_top = pdf.get_y()
-					avail = pdf.bottom_limit() - s_top - 2
-					fit = max(1, int((avail - head_h - 2.0) // 4.8))
+				fit = max(1, int((avail - head_h - 2.0) // 4.8))
 				chunk = remaining[:fit]
 				remaining = remaining[fit:]
 				summary_h = max(24.0, len(chunk) * 4.8 + 10.0) if first_slice else len(chunk) * 4.8 + 4.0
@@ -1116,6 +1108,161 @@ def _render_cards(pdf, document: ParsedDocument, options: PdfExportOptions):
 			_draw_card_box(pdf, x, y, card_w, card_h, f"BACK #{card_num}", tag, card.back, is_back=True)
 
 
+def _draw_ruled_box(pdf, x: float, y: float, w: float, h: float, line_count: int = 0):
+	pdf.set_fill_color(255, 255, 255)
+	pdf.set_draw_color(*_BORDER_RGB)
+	pdf.set_line_width(0.3)
+	pdf.rect(x, y, w, h, style="DF")
+	if line_count > 0:
+		pdf.set_draw_color(218, 222, 232)
+		pdf.set_line_width(0.2)
+		step = (h - 6.0) / (line_count + 1)
+		for idx in range(1, line_count + 1):
+			ly = y + 4.0 + idx * step
+			pdf.line(x + 3, ly, x + w - 3, ly)
+
+
+def _sq3r_survey_points(section: DocumentSection) -> list[str]:
+	points: list[str] = []
+	seen: set[str] = set()
+
+	def _add(text: str):
+		clean = re.sub(r"\s+", " ", str(text or "")).strip()
+		key = clean.casefold()
+		if clean and key not in seen:
+			seen.add(key)
+			points.append(clean)
+
+	for line in collect_heading_lines(section, limit=8):
+		_add(line)
+	for entry in section.entries:
+		_add(entry.quote or entry.note)
+		if len(points) >= 8:
+			break
+	return points[:8]
+
+
+def _render_sq3r(pdf, document: ParsedDocument, options: PdfExportOptions):
+	today = datetime.now().strftime("%b %d, %Y")
+	pdf.add_page()
+	pdf.draw_banner(
+		"SQ3R Workbook",
+		[
+			f"{len(document.sections)} section(s)",
+			f"Date: {today}",
+			"Name: ____________________",
+			"Survey - Question - Read - Recite - Review",
+		],
+	)
+	x = pdf.l_margin
+	w = pdf.usable_width()
+
+	def ensure_space(height: float):
+		if pdf.get_y() + height > pdf.bottom_limit():
+			pdf.add_page()
+
+	def draw_label(text: str):
+		y = pdf.get_y()
+		pdf.use_font("B", 8.0)
+		pdf.set_text_color(*_BRAND_RGB)
+		pdf.set_xy(x, y)
+		pdf.cell(w, 4.6, pdf.txt(text))
+		pdf.set_y(y + 5.0)
+
+	for sec_idx, section in enumerate(document.sections):
+		if sec_idx > 0:
+			ensure_space(60)
+			pdf.set_y(pdf.get_y() + 2)
+		pdf.draw_section_heading(section.heading)
+
+		# 1. Survey
+		survey_lines: list[str] = []
+		pdf.use_font("", 9.0)
+		for point in _sq3r_survey_points(section):
+			survey_lines.extend(pdf.wrap_lines(f"- {point}", w - 6))
+		if not survey_lines:
+			survey_lines.append("- (No headings or highlights in this section yet.)")
+		survey_lines = survey_lines[:7]
+		survey_lines.extend(pdf.wrap_lines("- Big picture: ________________________________________________", w - 6))
+		draw_label("1. SURVEY - Skim headings, highlights, and structure.")
+		box_h = max(16.0, len(survey_lines) * 4.9 + 7.0)
+		ensure_space(box_h + 5.0)
+		top = pdf.get_y()
+		_draw_ruled_box(pdf, x, top, w, box_h)
+		pdf.use_font("", 9.0)
+		pdf.set_text_color(*_INK_RGB)
+		cur = top + 3.0
+		for line in survey_lines:
+			pdf.set_xy(x + 3, cur)
+			pdf.cell(w - 6, 4.9, line)
+			cur += 4.9
+		pdf.set_y(top + box_h + 5.0)
+
+		# 2. Question
+		draw_label("2. QUESTION - Write questions to answer while reading.")
+		prompts: list[str] = []
+		seen_prompts: set[str] = set()
+		for heading_line in collect_heading_lines(section, limit=5):
+			prompt = heading_to_question(heading_line)
+			key = prompt.casefold()
+			if prompt and key not in seen_prompts:
+				seen_prompts.add(key)
+				prompts.append(prompt)
+		if not prompts:
+			prompts.append("What is the main idea of this section?")
+		for idx, prompt in enumerate(prompts[:5], start=1):
+			pdf.use_font("", 9.0)
+			wrapped = pdf.wrap_lines(f"{idx}. {prompt}", w - 6)
+			q_h = len(wrapped) * 4.9 + 16.0
+			ensure_space(q_h)
+			top = pdf.get_y()
+			pdf.set_text_color(*_INK_RGB)
+			for li, line in enumerate(wrapped):
+				pdf.set_xy(x + 2, top + li * 4.9)
+				pdf.cell(w - 6, 4.9, line)
+			ans_top = top + len(wrapped) * 4.9 + 2.0
+			pdf.set_draw_color(218, 222, 232)
+			pdf.set_line_width(0.2)
+			for off in (5.0, 10.5):
+				pdf.line(x + 4, ans_top + off, x + w - 4, ans_top + off)
+			pdf.set_y(ans_top + 14.0)
+		pdf.set_y(pdf.get_y() + 4.0)
+
+		# 3. Read & 4. Recite
+		draw_label("3. READ & 4. RECITE - Read closely, then summarize from memory.")
+		recite_h = 42.0
+		ensure_space(recite_h + 5.0)
+		top = pdf.get_y()
+		_draw_ruled_box(pdf, x, top, w, recite_h, line_count=5)
+		pdf.set_y(top + recite_h + 5.0)
+
+		# 5. Review checklist
+		draw_label("5. REVIEW - Check your recall.")
+		checklist = [
+			"Answered every question",
+			"Recited the section from memory",
+			"Marked missed terms for flashcards or quiz",
+			"Reviewed this section again later",
+		]
+		check_h = 8.5 * len(checklist) + 4.0
+		ensure_space(check_h)
+		top = pdf.get_y()
+		pdf.set_draw_color(*_BORDER_RGB)
+		pdf.set_line_width(0.3)
+		pdf.rect(x, top, w, check_h, style="D")
+		cur = top + 3.0
+		for item in checklist:
+			pdf.set_draw_color(*_INK_RGB)
+			pdf.set_line_width(0.35)
+			pdf.rect(x + 4, cur + 0.8, 3.4, 3.4, style="D")
+			pdf.use_font("", 8.8)
+			pdf.set_text_color(*_INK_RGB)
+			pdf.set_xy(x + 10, cur)
+			pdf.cell(w - 14, 5.0, pdf.txt(item))
+			cur += 8.5
+		pdf.set_y(top + check_h + 2.0)
+
+
 def export_study_pdf(
 	document: ParsedDocument,
 	output_path: str | Path,
@@ -1139,6 +1286,8 @@ def export_study_pdf(
 		_render_cloze(pdf, document, opts)
 	elif template_id == "cards":
 		_render_cards(pdf, document, opts)
+	elif template_id == "sq3r":
+		_render_sq3r(pdf, document, opts)
 	else:
 		_render_classic(pdf, document, opts)
 

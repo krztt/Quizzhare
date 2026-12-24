@@ -117,6 +117,20 @@ def initialize_database() -> None:
 			"CREATE INDEX IF NOT EXISTS idx_blurt_material_section "
 			"ON blurt_attempts(material_id, section_id, created_at)"
 		)
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS sq3r_state (
+				material_id INTEGER NOT NULL,
+				section_id TEXT NOT NULL,
+				step_status TEXT NOT NULL DEFAULT '{}',
+				survey_notes TEXT NOT NULL DEFAULT '',
+				questions_json TEXT NOT NULL DEFAULT '[]',
+				recite_text TEXT NOT NULL DEFAULT '',
+				last_score TEXT NOT NULL DEFAULT '{}',
+				updated_at TEXT NOT NULL,
+				PRIMARY KEY (material_id, section_id),
+				FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+			)
+		""")
 
 
 # Alias kept for any script or test still calling init_db()
@@ -557,4 +571,87 @@ def get_blurt_attempts(
 def delete_blurt_attempt(attempt_id: int) -> bool:
 	with _get_connection() as conn:
 		cursor = conn.execute("DELETE FROM blurt_attempts WHERE id = ?", (int(attempt_id),))
+		return cursor.rowcount > 0
+
+
+# ── SQ3R progress ──────────────────────────────────────────────────────────
+def _json_load(raw: Any, fallback: Any) -> Any:
+	try:
+		parsed = json.loads(raw) if isinstance(raw, str) else raw
+	except (ValueError, TypeError):
+		return fallback
+	return parsed if isinstance(parsed, type(fallback)) else fallback
+
+
+def get_sq3r_state(material_id: int, section_id: str) -> dict[str, Any] | None:
+	with _get_connection() as conn:
+		row = conn.execute(
+			"""
+			SELECT step_status, survey_notes, questions_json, recite_text, last_score, updated_at
+			FROM sq3r_state
+			WHERE material_id = ? AND section_id = ?
+			""",
+			(int(material_id), str(section_id)),
+		).fetchone()
+	if not row:
+		return None
+	questions = [
+		item for item in _json_load(row["questions_json"], [])
+		if isinstance(item, dict)
+	]
+	return {
+		"step_status": _json_load(row["step_status"], {}),
+		"survey_notes": str(row["survey_notes"] or ""),
+		"questions": questions,
+		"recite_text": str(row["recite_text"] or ""),
+		"last_score": _json_load(row["last_score"], {}),
+		"updated_at": str(row["updated_at"] or ""),
+	}
+
+
+def save_sq3r_state(
+	material_id: int,
+	section_id: str,
+	*,
+	step_status: dict[str, Any] | None = None,
+	survey_notes: str = "",
+	questions: list[dict[str, Any]] | None = None,
+	recite_text: str = "",
+	last_score: dict[str, Any] | None = None,
+) -> None:
+	with _get_connection() as conn:
+		conn.execute(
+			"""
+			INSERT INTO sq3r_state (
+				material_id, section_id, step_status, survey_notes,
+				questions_json, recite_text, last_score, updated_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(material_id, section_id) DO UPDATE SET
+				step_status = excluded.step_status,
+				survey_notes = excluded.survey_notes,
+				questions_json = excluded.questions_json,
+				recite_text = excluded.recite_text,
+				last_score = excluded.last_score,
+				updated_at = excluded.updated_at
+			""",
+			(
+				int(material_id),
+				str(section_id),
+				json.dumps(dict(step_status or {})),
+				str(survey_notes or ""),
+				json.dumps(list(questions or [])),
+				str(recite_text or ""),
+				json.dumps(dict(last_score or {})),
+				_utc_now_iso(),
+			),
+		)
+
+
+def delete_sq3r_state(material_id: int, section_id: str) -> bool:
+	with _get_connection() as conn:
+		cursor = conn.execute(
+			"DELETE FROM sq3r_state WHERE material_id = ? AND section_id = ?",
+			(int(material_id), str(section_id)),
+		)
 		return cursor.rowcount > 0

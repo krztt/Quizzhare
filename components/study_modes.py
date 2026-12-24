@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 import math
 import re
 import time
@@ -18,12 +19,15 @@ from components.pdf_maker import (
 from database import (
 	add_material,
 	delete_blurt_attempt,
+	delete_sq3r_state,
 	get_blurt_attempts,
 	get_card_srs_map,
+	get_sq3r_state,
 	get_study_session_stats,
 	log_blurt_attempt,
 	log_study_session,
 	reset_card_srs,
+	save_sq3r_state,
 	upsert_card_srs,
 )
 from file_handler import (
@@ -34,13 +38,16 @@ from file_handler import (
 	ParsedDocument,
 	new_id,
 	sanitize_filename,
+	save_quiz,
 	unique_file_path,
 )
 from components.comprehension_helpers import (
 	build_vocab_hint,
+	collect_heading_lines,
 	detect_feynman_gaps,
 	find_missing_terms,
 	find_term_spans,
+	heading_to_question,
 )
 from components.voice_input import OfflineVoiceRecorder, voice_availability
 
@@ -76,7 +83,7 @@ def open_pdf_export_dialog(
 		))
 		return
 
-	default_template = document.preferred_mode if document.preferred_mode in {"cornell", "cloze", "cards"} else "classic"
+	default_template = document.preferred_mode if document.preferred_mode in {"cornell", "cloze", "cards", "sq3r"} else "classic"
 	template_dd = t.dropdown(
 		"Strategy template",
 		value=default_template,
@@ -809,13 +816,13 @@ class ClozeController:
 					ink=True,
 					on_click=lambda _: grade_entry(False),
 				),
-									ft.IconButton(
-						ft.Icons.VISIBILITY_OFF_OUTLINED,
-						icon_size=14,
-						tooltip="Hide blank again",
-						icon_color=paper_cfg["muted"],
-						on_click=lambda _, eid=entry.id: (self.revealed_ids.discard(eid), self.grades.pop(eid, None), on_refresh()),
-					),
+				ft.IconButton(
+					ft.Icons.VISIBILITY_OFF_OUTLINED,
+					icon_size=14,
+					tooltip="Hide blank again",
+					icon_color=paper_cfg["muted"],
+					on_click=lambda _, eid=entry.id: (self.revealed_ids.discard(eid), self.grades.pop(eid, None), on_refresh()),
+				),
 			], spacing=4, run_spacing=4, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			padding=ft.Padding.only(left=8, right=2, top=2, bottom=2),
 			border_radius=8,
@@ -1118,7 +1125,7 @@ class FlashcardsController:
 		self.srs_map: dict[str, dict] = {}
 		self._loaded = False
 		self._last_card_count = -1
-		self._last_card_sig: tuple[tuple[str, str, str], ...] = ()
+		self._last_card_sig: tuple[tuple[str, str, str, tuple[str, ...]], ...] = ()
 
 	def reset(self):
 		self._last_card_count = -1
@@ -1143,10 +1150,16 @@ class FlashcardsController:
 		self.queue_index = 0
 		self.show_back = False
 		self._last_card_count = len(cards)
-		self._last_card_sig = tuple((card.id, card.front, card.back) for card in cards)
+		self._last_card_sig = self._card_sig(cards)
+
+	@staticmethod
+	def _card_sig(cards: list[Flashcard]) -> tuple[tuple[str, str, str, tuple[str, ...]], ...]:
+		return tuple((card.id, card.front, card.back, tuple(card.tags)) for card in cards)
 
 	def _sync_queue_text(self, cards: list[Flashcard]) -> bool:
 		"""Update queue card text in place; keep queue order and position."""
+		if len(cards) != self._last_card_count:
+			return False
 		by_id = {card.id: card for card in cards}
 		if any(card.id not in by_id for card in self.queue):
 			return False
@@ -1357,9 +1370,9 @@ class FlashcardsController:
 		content_width = max(280, content_width)
 		self._load_srs()
 		all_cards = document.get_study_cards(include_highlights=self.include_highlights)
-		sig = tuple((card.id, card.front, card.back) for card in all_cards)
-		if self._last_card_count != len(all_cards) or self._last_card_sig != sig:
-			if self._last_card_count == len(all_cards) and self._sync_queue_text(all_cards):
+		sig = self._card_sig(all_cards)
+		if self._last_card_sig != sig:
+			if self._sync_queue_text(all_cards):
 				self._last_card_sig = sig
 			else:
 				self._rebuild_queue(document)
@@ -2222,6 +2235,11 @@ class FeynmanController:
 			updated_flags.append(f"Missing source concept(s): {preview}{extra}")
 		sec.gap_flags = updated_flags
 
+	def _invalidate_results(self, sec: DocumentSection) -> None:
+		self._last_results.pop(sec.id, None)
+		self._cleared_missing.pop(sec.id, None)
+		sec.gap_flags = []
+
 	def build(
 		self,
 		document: ParsedDocument,
@@ -2406,9 +2424,7 @@ class FeynmanController:
 					existing = (target_sec.feynman_explanation or "").rstrip()
 					sep = "\n" if existing.strip() else ""
 					target_sec.feynman_explanation = f"{existing}{sep}{text}"
-					self._last_results.pop(target_sec.id, None)
-					self._cleared_missing.pop(target_sec.id, None)
-					target_sec.gap_flags = []
+					self._invalidate_results(target_sec)
 					on_dirty()
 					lang_tag = f" ({detected})" if detected else ""
 					self.voice_note = f"Added transcript{lang_tag}. Edit anything or click Check gaps — no audio saved."
@@ -2494,9 +2510,7 @@ class FeynmanController:
 		# ── Plain-language explanation card ────────────────────────────────
 		def on_explanation_change(e):
 			sec.feynman_explanation = e.control.value or ""
-			self._last_results.pop(sec.id, None)
-			self._cleared_missing.pop(sec.id, None)
-			sec.gap_flags = []
+			self._invalidate_results(sec)
 			on_dirty()
 
 		def run_gap_check(_):
@@ -2505,9 +2519,7 @@ class FeynmanController:
 				return
 			text = (sec.feynman_explanation or "").strip()
 			if not text:
-				sec.gap_flags = []
-				self._last_results.pop(sec.id, None)
-				self._cleared_missing.pop(sec.id, None)
+				self._invalidate_results(sec)
 				on_dirty()
 				on_status("Write or speak a plain-language explanation first, then check gaps.")
 				on_refresh()
@@ -2525,10 +2537,8 @@ class FeynmanController:
 
 		def clear_explanation(_):
 			sec.feynman_explanation = ""
-			sec.gap_flags = []
 			self.voice_note = ""
-			self._last_results.pop(sec.id, None)
-			self._cleared_missing.pop(sec.id, None)
+			self._invalidate_results(sec)
 			on_dirty()
 			on_status("Cleared Feynman explanation for this section.")
 			on_refresh()
@@ -2711,3 +2721,857 @@ class FeynmanController:
 			border=ft.Border.all(1, paper_cfg["border"]),
 		))
 		return controls
+
+
+# ── SQ3R Mode (Survey, Question, Read, Recite, Review) ─────────────────────
+_SQ3R_STEPS = (
+	("survey", "Survey", ft.Icons.SEARCH),
+	("question", "Question", ft.Icons.HELP_OUTLINE),
+	("read", "Read", ft.Icons.MENU_BOOK_OUTLINED),
+	("recite", "Recite", ft.Icons.RECORD_VOICE_OVER_OUTLINED),
+	("review", "Review", ft.Icons.FACT_CHECK_OUTLINED),
+)
+
+
+def _sq3r_now() -> str:
+	return datetime.now(timezone.utc).isoformat()
+
+
+def _sq3r_short_time(iso: str) -> str:
+	try:
+		return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M")
+	except (TypeError, ValueError):
+		return str(iso or "")[:16].replace("T", " ")
+
+
+class SQ3RController:
+	def __init__(self, page: ft.Page, material_id: int | None, quizzes_dir=None, course_id_getter=None):
+		self.page = page
+		self.material_id = material_id
+		self.quizzes_dir = (
+			Path(quizzes_dir)
+			if quizzes_dir is not None
+			else Path(__file__).parent.parent / "assets" / "quizzes"
+		)
+		self.course_id_getter = course_id_getter or (lambda: None)
+		self.section_id: str | None = None
+		self.step = "survey"
+		self.is_transcribing = False
+		self.voice_note = ""
+		self._disposed = False
+		self._transcribe_token = 0
+		self._recorder = OfflineVoiceRecorder()
+		self._cache: dict[str, dict[str, Any]] = {}
+
+	def _default_state(self) -> dict[str, Any]:
+		return {
+			"step_status": {},
+			"survey_notes": "",
+			"questions": [],
+			"recite_text": "",
+			"last_score": {},
+			"updated_at": "",
+		}
+
+	def _resolve_section(
+		self,
+		all_sections: list[DocumentSection],
+		active_sections: list[DocumentSection],
+	) -> DocumentSection:
+		if self.section_id:
+			match = next((s for s in all_sections if s.id == self.section_id), None)
+			if match is not None:
+				return match
+		return active_sections[0] if active_sections else all_sections[0]
+
+	def stop_if_recording(self) -> bool:
+		"""Cancel any active recording or pending transcription. Returns True if active."""
+		was_active = self._recorder.is_recording or self.is_transcribing
+		self._transcribe_token += 1
+		if self._recorder.is_recording:
+			self._recorder.cancel()
+		self.is_transcribing = False
+		self.voice_note = ""
+		return was_active
+
+	def dispose(self) -> None:
+		self._disposed = True
+		self.stop_if_recording()
+
+	def reset(self) -> None:
+		self.stop_if_recording()
+		self.step = "survey"
+		self._cache.clear()
+
+	def forget_section(self, section_id: str) -> None:
+		"""Drop cached and saved SQ3R state for a deleted section."""
+		self._cache.pop(section_id, None)
+		if self.material_id is not None:
+			try:
+				delete_sq3r_state(self.material_id, section_id)
+			except Exception:
+				pass
+		if self.section_id == section_id:
+			self.section_id = None
+
+	def _state_for(self, sec: DocumentSection) -> dict[str, Any]:
+		if sec.id in self._cache:
+			return self._cache[sec.id]
+		state = self._default_state()
+		if self.material_id is not None:
+			try:
+				saved = get_sq3r_state(self.material_id, sec.id)
+			except Exception:
+				saved = None
+			if saved:
+				state.update(saved)
+		self._cache[sec.id] = state
+		return state
+
+	def _questions_for(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+		questions = state.setdefault("questions", [])
+		for item in questions:
+			item.setdefault("id", new_id("q"))
+			item.setdefault("prompt", "")
+			item.setdefault("answer", "")
+			item.setdefault("answered_at", "")
+		return questions
+
+	def _save_state(self, sec: DocumentSection, state: dict[str, Any] | None = None) -> None:
+		state = state or self._state_for(sec)
+		state["updated_at"] = _sq3r_now()
+		if self.material_id is None:
+			return
+		try:
+			save_sq3r_state(
+				self.material_id,
+				sec.id,
+				step_status=state.get("step_status") or {},
+				survey_notes=state.get("survey_notes") or "",
+				questions=state.get("questions") or [],
+				recite_text=state.get("recite_text") or "",
+				last_score=state.get("last_score") or {},
+			)
+		except Exception:
+			pass
+
+	def _source_line_control(
+		self,
+		line: str,
+		entries: list[HighlightEntry],
+		paper_cfg: dict,
+		font_size: int,
+	) -> ft.Control | None:
+		if not line.strip():
+			return None
+		full_entry = next((e for e in entries if e.is_full_line), None)
+		partials = [
+			e for e in entries
+			if not e.is_full_line and e.start is not None and e.end is not None and 0 <= e.start < e.end <= len(line)
+		]
+		if full_entry is None and not partials:
+			return ft.Text(
+				line,
+				selectable=True,
+				size=font_size,
+				style=ft.TextStyle(height=1.55, color=paper_cfg["text"]),
+			)
+		is_dark = paper_cfg["dark"]
+		cuts = {0, len(line)}
+		for entry in partials:
+			cuts.add(entry.start)
+			cuts.add(entry.end)
+		cuts_sorted = sorted(cuts)
+		full_bg = None
+		if full_entry is not None:
+			pal = t.HIGHLIGHT_PALETTE.get(full_entry.color, t.HIGHLIGHT_PALETTE["yellow"])
+			full_bg = pal[1] if is_dark else pal[0]
+		spans: list[ft.TextSpan] = []
+		for a, b in zip(cuts_sorted, cuts_sorted[1:]):
+			if a >= b:
+				continue
+			bg = full_bg
+			bold = full_entry is not None
+			for entry in partials:
+				if entry.start <= a and b <= entry.end:
+					pal = t.HIGHLIGHT_PALETTE.get(entry.color, t.HIGHLIGHT_PALETTE["yellow"])
+					bg = pal[1] if is_dark else pal[0]
+					bold = True
+			spans.append(ft.TextSpan(
+				text=line[a:b],
+				style=ft.TextStyle(
+					bgcolor=bg,
+					color=paper_cfg["text"],
+					weight=ft.FontWeight.W_600 if bold else ft.FontWeight.W_400,
+				),
+			))
+		return ft.Text(
+			spans=spans,
+			selectable=True,
+			size=font_size,
+			style=ft.TextStyle(height=1.55, color=paper_cfg["text"]),
+		)
+
+	def build(
+		self,
+		document: ParsedDocument,
+		active_sections: list[DocumentSection],
+		paper_cfg: dict,
+		font_size: int,
+		narrow: bool,
+		on_dirty,
+		on_refresh,
+		on_status,
+		content_width: int = 1020,
+	) -> list[ft.Control]:
+		all_sections = document.sections
+		card_width = min(980, max(280, content_width))
+		pad_x = 16 if narrow else 22
+		if not all_sections:
+			return [t.empty_state(ft.Icons.MENU_BOOK_OUTLINED, "No content to study", "Add notes in Study mode first.")]
+
+		sec = self._resolve_section(all_sections, active_sections)
+		self.section_id = sec.id
+
+		primary_fg = paper_cfg.get("primary_fg", t.PRIMARY)
+		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
+		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
+		warn_fg = paper_cfg.get("warn_fg", t.WARN)
+		inner_w = max(200, card_width - pad_x * 2)
+		state = self._state_for(sec)
+		questions = self._questions_for(state)
+		persist = lambda: self._save_state(sec, state)
+
+		def _paper_ghost_btn(label: str, icon, on_click, disabled: bool = False) -> ft.TextButton:
+			return ft.TextButton(
+				label,
+				icon=icon,
+				on_click=on_click,
+				disabled=disabled,
+				style=ft.ButtonStyle(
+					color=paper_cfg["muted"],
+					shape=ft.RoundedRectangleBorder(radius=10),
+					padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+				),
+			)
+
+		def _paper_outline_btn(label: str, icon, on_click, disabled: bool = False) -> ft.OutlinedButton:
+			return ft.OutlinedButton(
+				label,
+				icon=icon,
+				on_click=on_click,
+				disabled=disabled,
+				style=ft.ButtonStyle(
+					color=paper_cfg["text"],
+					side=ft.BorderSide(1, paper_cfg["border"]),
+					shape=ft.RoundedRectangleBorder(radius=10),
+					padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+				),
+			)
+
+		def paper_card(items: list[ft.Control]) -> ft.Container:
+			return ft.Container(
+				content=ft.Column(items, spacing=10),
+				width=card_width,
+				padding=ft.Padding.symmetric(horizontal=pad_x, vertical=16 if narrow else 20),
+				bgcolor=paper_cfg["bg"],
+				border_radius=14,
+				border=ft.Border.all(1, paper_cfg["border"]),
+			)
+
+		def text_input(
+			label: str,
+			value: str,
+			on_change,
+			hint: str = "",
+			min_lines: int = 1,
+			max_lines: int = 4,
+		) -> ft.TextField:
+			return ft.TextField(
+				label=label,
+				hint_text=hint or None,
+				value=value,
+				width=inner_w,
+				multiline=min_lines > 1 or max_lines > 1,
+				min_lines=min_lines,
+				max_lines=max_lines,
+				filled=True,
+				bgcolor=paper_cfg["note_bg"],
+				color=paper_cfg["text"],
+				border_color=paper_cfg["border"],
+				focused_border_color=primary_fg,
+				label_style=ft.TextStyle(color=paper_cfg["muted"]),
+				on_change=on_change,
+			)
+
+		# ── Toolbar (dark strip for crisp contrast across paper themes) ────
+		def on_section_select(e):
+			self.voice_note = "Recording cancelled (switched section)." if self.stop_if_recording() else ""
+			self.section_id = e.control.value
+			on_refresh()
+
+		sec_dd = ft.Dropdown(
+			value=sec.id,
+			options=[ft.dropdown.Option(s.id, s.heading[:42]) for s in all_sections],
+			width=260 if not narrow else max(180, card_width - 115),
+			dense=True,
+			filled=True,
+			bgcolor=t.RAISED,
+			border_color=t.LINE,
+			focused_border_color=t.PRIMARY,
+			border_radius=10,
+			on_select=on_section_select,
+		)
+
+		reviewed_ts = state["step_status"].get("review", "")
+		toolbar = ft.Container(
+			content=ft.Row([
+				ft.Icon(ft.Icons.MENU_BOOK_OUTLINED, size=18, color=t.PRIMARY),
+				ft.Text("SQ3R", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+				ft.Row([
+					ft.Text("Section:", size=12, color=t.MUTED),
+					sec_dd,
+				], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				t.pill("Reviewed" if reviewed_ts else "In progress", t.SUCCESS if reviewed_ts else t.MUTED),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+			bgcolor=t.PANEL,
+			border_radius=12,
+			border=ft.Border.all(1, t.LINE),
+			width=card_width,
+		)
+
+		# ── Stepper ────────────────────────────────────────────────────────
+		def go_step(step_id: str):
+			self.step = step_id
+			on_refresh()
+
+		step_controls: list[ft.Control] = []
+		for step_id, label, icon in _SQ3R_STEPS:
+			active = self.step == step_id
+			done = bool(state["step_status"].get(step_id))
+			icon_color = paper_cfg["bg"] if active else (success_fg if done else paper_cfg["muted"])
+			text_color = paper_cfg["bg"] if active else (success_fg if done else paper_cfg["text"])
+			step_controls.append(ft.Container(
+				content=ft.Row([
+					ft.Icon(ft.Icons.CHECK_CIRCLE if done and not active else icon, size=15, color=icon_color),
+					ft.Text(label, size=12, weight=ft.FontWeight.W_600, color=text_color),
+				], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+				border_radius=9,
+				bgcolor=primary_fg if active else paper_cfg["note_bg"],
+				border=ft.Border.all(1, primary_fg if active else paper_cfg["border"]),
+				ink=True,
+				on_click=lambda _, sid=step_id: go_step(sid),
+			))
+		stepper = ft.Row(step_controls, spacing=6, wrap=True, width=card_width)
+
+		# ── Step content ───────────────────────────────────────────────────
+		if self.step == "survey":
+			heading_lines = collect_heading_lines(sec, limit=8)
+			highlights = [e.quote.strip() for e in sec.entries if (e.quote or "").strip()][:8]
+			survey_items: list[ft.Control] = [
+				ft.Row([
+					ft.Text("Survey the section", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+					t.pill(sec.heading[:32], primary_fg),
+				], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Text(
+					"Skim headings, key lines, and your highlights. Write the big picture in one or two sentences before you read closely.",
+					size=12,
+					color=paper_cfg["text"],
+				),
+			]
+			if heading_lines:
+				survey_items.append(ft.Text("Headings & key lines", size=11, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]))
+				for line in heading_lines:
+					survey_items.append(ft.Text(f"• {line}", size=12, color=paper_cfg["text"], selectable=True))
+			else:
+				survey_items.append(ft.Text("No heading-like lines found in this section.", size=12, color=paper_cfg["muted"]))
+			if highlights:
+				survey_items.append(ft.Text("Existing highlights", size=11, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]))
+				for quote in highlights:
+					quote_text = quote if len(quote) <= 160 else f"{quote[:157]}..."
+					survey_items.append(ft.Text(f"• {quote_text}", size=12, color=paper_cfg["text"], selectable=True))
+			else:
+				survey_items.append(ft.Text("No highlights yet. Highlight key ideas in Study mode to sharpen your survey.", size=12, color=paper_cfg["muted"]))
+
+			survey_items.append(text_input(
+				"Big Picture (what is this section about?)",
+				state["survey_notes"],
+				lambda e: (state.__setitem__("survey_notes", e.control.value or ""), persist()),
+				hint="Write the main idea in your own words...",
+				min_lines=3,
+				max_lines=8,
+			))
+
+			def finish_survey(_):
+				state["step_status"]["survey"] = _sq3r_now()
+				persist()
+				self.step = "question"
+				on_status("Survey done. Turn headings into study questions next.")
+				on_refresh()
+
+			survey_items.append(ft.Row([
+				t.primary_button("Continue to Question", ft.Icons.ARROW_FORWARD, finish_survey),
+			], spacing=8, wrap=True))
+			step_body = [paper_card(survey_items)]
+
+		elif self.step == "question":
+			question_items: list[ft.Control] = [
+				ft.Row([
+					ft.Text("Turn what you surveyed into questions", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+					t.pill(f"{len(questions)} question(s)", primary_fg),
+				], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Text(
+					"Ask questions you will answer while reading. The helper turns headings into starter prompts offline.",
+					size=12,
+					color=paper_cfg["text"],
+				),
+			]
+
+			def generate_from_headings(_):
+				existing = {q["prompt"].strip().casefold() for q in questions if q["prompt"].strip()}
+				added = 0
+				for line in collect_heading_lines(sec, limit=8):
+					prompt = heading_to_question(line)
+					key = prompt.strip().casefold()
+					if not prompt or key in existing:
+						continue
+					questions.append({"id": new_id("q"), "prompt": prompt, "answer": "", "answered_at": ""})
+					existing.add(key)
+					added += 1
+				persist()
+				on_status(f"Added {added} question(s) from headings." if added else "All heading prompts are already in your list.")
+				on_refresh()
+
+			def add_question(_):
+				questions.append({"id": new_id("q"), "prompt": "", "answer": "", "answered_at": ""})
+				persist()
+				on_refresh()
+
+			def delete_question(qid: str):
+				state["questions"] = [q for q in questions if q["id"] != qid]
+				persist()
+				on_status("Deleted question.")
+				on_refresh()
+
+			question_items.append(ft.Row([
+				_paper_outline_btn("Turn headings into questions", ft.Icons.LIGHTBULB_OUTLINE, generate_from_headings),
+				_paper_outline_btn("Add question", ft.Icons.ADD, add_question),
+			], spacing=8, wrap=True))
+
+			if questions:
+				for idx, q in enumerate(questions, start=1):
+					def on_prompt_change(e, item=q):
+						item["prompt"] = e.control.value or ""
+						persist()
+
+					question_items.append(ft.Row([
+						ft.Text(f"{idx}.", size=12, weight=ft.FontWeight.W_600, color=paper_cfg["muted"], width=20),
+						ft.TextField(
+							value=q["prompt"],
+							hint_text="What is ...?",
+							expand=True,
+							filled=True,
+							bgcolor=paper_cfg["note_bg"],
+							color=paper_cfg["text"],
+							border_color=paper_cfg["border"],
+							focused_border_color=primary_fg,
+							text_size=13,
+							on_change=on_prompt_change,
+						),
+						t.icon_button(ft.Icons.DELETE_OUTLINE, "Delete question", lambda _, qid=q["id"]: delete_question(qid), color=danger_fg),
+					], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+			else:
+				question_items.append(ft.Text("No questions yet. Add one or turn the headings into questions.", size=12, color=paper_cfg["muted"]))
+
+			def finish_question(_):
+				state["step_status"]["question"] = _sq3r_now()
+				persist()
+				self.step = "read"
+				on_status("Read the section and answer your questions.")
+				on_refresh()
+
+			question_items.append(ft.Row([
+				_paper_ghost_btn("Back", ft.Icons.ARROW_BACK, lambda _: go_step("survey")),
+				t.primary_button("Continue to Read", ft.Icons.ARROW_FORWARD, finish_question),
+			], spacing=8, wrap=True))
+			step_body = [paper_card(question_items)]
+
+		elif self.step == "read":
+			read_items: list[ft.Control] = []
+			if questions:
+				answered_count = sum(1 for q in questions if q["answer"].strip())
+				read_items.append(ft.Row([
+					ft.Text("Answer your questions while reading", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+					t.pill(f"{answered_count}/{len(questions)} answered", primary_fg),
+				], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+				for idx, q in enumerate(questions, start=1):
+					def on_answer_change(e, item=q):
+						item["answer"] = e.control.value or ""
+						item["answered_at"] = _sq3r_now() if item["answer"].strip() else ""
+						persist()
+
+					prompt_preview = q["prompt"].strip() or f"Question {idx}"
+					has_answer = bool(q["answer"].strip())
+					read_items.append(ft.Container(
+						content=ft.Column([
+							ft.Row([
+								ft.Text(f"{idx}. {prompt_preview}", size=12, weight=ft.FontWeight.W_600, color=paper_cfg["text"], expand=True),
+								t.pill("Answered" if has_answer else "Open", success_fg if has_answer else paper_cfg["muted"]),
+							], spacing=6, vertical_alignment=ft.CrossAxisAlignment.START),
+							text_input(
+								"Brief answer",
+								q["answer"],
+								on_answer_change,
+								min_lines=1,
+								max_lines=4,
+							),
+						], spacing=6),
+						padding=10,
+						border_radius=10,
+						bgcolor=paper_cfg["note_bg"],
+						border=ft.Border.all(1, paper_cfg["border"]),
+					))
+			else:
+				read_items.append(ft.Text(
+					"No questions yet. Read the section and note key ideas; you can go back and add questions.",
+					size=12,
+					color=paper_cfg["muted"],
+				))
+			read_items.append(ft.Divider(color=paper_cfg["border"], height=8))
+			read_items.append(ft.Row([
+				ft.Text("Source section", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+				t.pill(sec.heading[:32], primary_fg),
+			], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+			body_lines = 0
+			for lid, line in zip(sec.line_ids, sec.content):
+				control = self._source_line_control(line, sec.entries_for_line(lid), paper_cfg, font_size)
+				if control is not None:
+					read_items.append(control)
+					body_lines += 1
+			if body_lines == 0:
+				read_items.append(ft.Text("No body text in this section yet.", size=12, color=paper_cfg["muted"]))
+
+			def finish_read(_):
+				state["step_status"]["read"] = _sq3r_now()
+				persist()
+				self.step = "recite"
+				on_status("Source hidden. Recite the section from memory next.")
+				on_refresh()
+
+			read_items.append(ft.Row([
+				_paper_ghost_btn("Back", ft.Icons.ARROW_BACK, lambda _: go_step("question")),
+				t.primary_button("Continue to Recite", ft.Icons.ARROW_FORWARD, finish_read),
+			], spacing=8, wrap=True))
+			step_body = [paper_card(read_items)]
+
+		elif self.step == "recite":
+			vocab_targets = find_missing_terms("", sec)["targets"]
+			recording = self._recorder.is_recording
+			voice_ready, voice_hint = voice_availability()
+			recite_items: list[ft.Control] = [
+				ft.Row([
+					ft.Text("Recite from memory", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+					t.pill("Source hidden", primary_fg),
+				], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Text(
+					"Close the source. Answer your questions or summarize the section from memory, then check which key terms you covered.",
+					size=12,
+					color=paper_cfg["text"],
+				),
+			]
+			if questions:
+				recite_items.append(ft.Container(
+					content=ft.Column([
+						ft.Text("Your questions", size=11, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+						*[
+							ft.Text(f"{idx}. {q['prompt'].strip() or '(empty question)'}", size=12, color=paper_cfg["text"])
+							for idx, q in enumerate(questions, start=1)
+						],
+					], spacing=4),
+					padding=10,
+					border_radius=10,
+					bgcolor=paper_cfg["note_bg"],
+					border=ft.Border.all(1, paper_cfg["border"]),
+					width=inner_w,
+				))
+
+			def start_or_stop_voice(_):
+				if self.is_transcribing:
+					return
+				if not self._recorder.is_recording:
+					ok, msg = self._recorder.start()
+					self.voice_note = msg
+					on_status(msg)
+					on_refresh()
+					return
+				self._transcribe_token += 1
+				token = self._transcribe_token
+				self.is_transcribing = True
+				self.voice_note = "Transcribing offline (no audio is saved)..."
+				prompt_hint = build_vocab_hint(vocab_targets)
+				on_status(self.voice_note)
+				on_refresh()
+
+				async def _transcribe_worker():
+					try:
+						text, detected = await asyncio.to_thread(
+							self._recorder.stop_and_transcribe,
+							prompt_hint,
+							"auto",
+						)
+					except Exception as error:
+						if self._disposed or token != self._transcribe_token:
+							return
+						self.is_transcribing = False
+						self.voice_note = f"Transcription failed: {error}"
+						on_status(self.voice_note)
+						on_refresh()
+						return
+					if self._disposed or token != self._transcribe_token:
+						return
+					self.is_transcribing = False
+					if not text:
+						self.voice_note = "No speech detected (audio discarded)."
+					else:
+						target_state = self._state_for(sec)
+						existing = (target_state.get("recite_text") or "").rstrip()
+						sep = "\n" if existing.strip() else ""
+						target_state["recite_text"] = f"{existing}{sep}{text}"
+						self._save_state(sec, target_state)
+						lang_tag = f" ({detected})" if detected else ""
+						self.voice_note = f"Added transcript{lang_tag} to your recitation — no audio saved."
+					if self._recorder.limit_reached:
+						self.voice_note = f"{self.voice_note} Recording stopped at the length cap."
+					on_status(self.voice_note)
+					on_refresh()
+
+				self.page.run_task(_transcribe_worker)
+
+			def cancel_voice(_):
+				self._transcribe_token += 1
+				self.is_transcribing = False
+				self._recorder.cancel()
+				self.voice_note = "Recording cancelled and discarded."
+				on_status(self.voice_note)
+				on_refresh()
+
+			voice_controls: list[ft.Control] = []
+			if recording:
+				voice_controls.extend([
+					t.danger_button("Stop & transcribe", ft.Icons.STOP, start_or_stop_voice),
+					t.ghost_button("Discard", ft.Icons.DELETE_OUTLINE, cancel_voice),
+					ft.Row([
+						ft.Icon(ft.Icons.FIBER_MANUAL_RECORD, size=14, color=t.DANGER),
+						ft.Text("Listening offline...", size=12, color=t.DANGER, weight=ft.FontWeight.W_600),
+					], spacing=4, tight=True),
+				])
+			elif self.is_transcribing:
+				voice_controls.append(ft.Row([
+					ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
+					ft.Text("Transcribing locally...", size=12, color=t.MUTED),
+				], spacing=8, tight=True))
+			else:
+				voice_controls.append(
+					t.secondary_button(
+						"Record voice",
+						ft.Icons.MIC_NONE,
+						start_or_stop_voice,
+						disabled=not voice_ready,
+					)
+				)
+
+			voice_caption = self.voice_note or voice_hint
+			caption_is_error = voice_caption.startswith(("Transcription failed", "Could not", "Offline mic", "Offline STT", "Offline Whisper"))
+			voice_bar = ft.Container(
+				content=ft.Column([
+					ft.Row(voice_controls, spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+					ft.Text(voice_caption, size=11, color=t.DANGER if caption_is_error else t.MUTED),
+				], spacing=6),
+				width=inner_w,
+				padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+				border_radius=10,
+				bgcolor=t.PANEL,
+				border=ft.Border.all(1, t.LINE),
+			)
+			recite_items.append(voice_bar)
+			recite_items.append(text_input(
+				"Your recitation from memory",
+				state["recite_text"],
+				lambda e: (state.__setitem__("recite_text", e.control.value or ""), persist()),
+				hint="Summarize the section or answer your questions without looking...",
+				min_lines=6,
+				max_lines=16,
+			))
+
+			def run_check(_):
+				if recording:
+					on_status("Stop recording first so your speech can be transcribed.")
+					return
+				text = (state.get("recite_text") or "").strip()
+				if not text:
+					on_status("Write or record your recitation first, then check recall.")
+					on_refresh()
+					return
+				result = find_missing_terms(text, sec)
+				state["last_score"] = {
+					"covered": list(result["covered"]),
+					"missing": list(result["missing"]),
+					"total": len(result["targets"]),
+					"source_label": result["source_label"],
+					"word_count": result["word_count"],
+					"at": _sq3r_now(),
+				}
+				state["step_status"]["recite"] = _sq3r_now()
+				persist()
+				missing_count = len(result["missing"])
+				if missing_count:
+					on_status(f"Recite check: {len(result['covered'])} covered, {missing_count} missing.")
+				else:
+					on_status("Recite check: all key terms covered.")
+				on_refresh()
+
+			recite_items.append(ft.Row([
+				t.primary_button("Check recall", ft.Icons.FACT_CHECK_OUTLINED, run_check, disabled=self.is_transcribing),
+			], spacing=8, wrap=True))
+
+			score = state.get("last_score") or {}
+			if score:
+				covered = score.get("covered") or []
+				missing = score.get("missing") or []
+				recite_items.append(ft.Row([
+					ft.Text(
+						f"Recite check: {len(covered)} covered • {len(missing)} missing",
+						size=13,
+						weight=ft.FontWeight.W_700,
+						color=success_fg if not missing else warn_fg,
+					),
+					t.pill(f"{score.get('word_count', 0)} words • {_sq3r_short_time(score.get('at', ''))}", paper_cfg["muted"]),
+				], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+				if missing:
+					recite_items.append(ft.Text(
+						f"Missing {score.get('source_label', 'key terms')}",
+						size=12,
+						weight=ft.FontWeight.W_600,
+						color=danger_fg,
+					))
+					recite_items.append(ft.Row([
+						t.pill(term if len(term) <= 58 else f"{term[:55]}...", danger_fg)
+						for term in missing
+					], spacing=6, run_spacing=6, wrap=True))
+				if covered:
+					recite_items.append(ft.Text("Covered", size=12, weight=ft.FontWeight.W_600, color=success_fg))
+					recite_items.append(ft.Row([
+						t.pill(term if len(term) <= 58 else f"{term[:55]}...", success_fg)
+						for term in covered
+					], spacing=6, run_spacing=6, wrap=True))
+			else:
+				recite_items.append(ft.Text("No recite check yet.", size=12, color=paper_cfg["muted"]))
+
+			def finish_recite(_):
+				state["step_status"]["recite"] = _sq3r_now()
+				persist()
+				self.step = "review"
+				on_status("Review your answers and send missed questions to Quiz or Flashcards.")
+				on_refresh()
+
+			recite_items.append(ft.Row([
+				_paper_ghost_btn("Back", ft.Icons.ARROW_BACK, lambda _: go_step("read")),
+				t.primary_button("Continue to Review", ft.Icons.ARROW_FORWARD, finish_recite),
+			], spacing=8, wrap=True))
+			step_body = [paper_card(recite_items)]
+
+		else:
+			answered = [q for q in questions if q["answer"].strip()]
+			missed = [q for q in questions if not q["answer"].strip()]
+			review_items: list[ft.Control] = [
+				ft.Row([
+					ft.Text("Review and finish", size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]),
+					t.pill(f"{len(answered)} answered", success_fg),
+					t.pill(f"{len(missed)} missed", danger_fg if missed else paper_cfg["muted"]),
+				], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			]
+			score = state.get("last_score") or {}
+			if score:
+				review_items.append(ft.Text(
+					f"Recite check: {len(score.get('covered') or [])} covered, {len(score.get('missing') or [])} missing ({_sq3r_short_time(score.get('at', ''))}).",
+					size=12,
+					color=paper_cfg["text"],
+				))
+			if missed:
+				review_items.append(ft.Text("Missed questions", size=12, weight=ft.FontWeight.W_600, color=danger_fg))
+				for q in missed:
+					review_items.append(ft.Text(f"• {q['prompt'].strip() or '(empty prompt)'}", size=12, color=paper_cfg["text"]))
+			if answered:
+				review_items.append(ft.Text("Answered questions", size=12, weight=ft.FontWeight.W_600, color=success_fg))
+				for q in answered:
+					review_items.append(ft.Text(f"• {q['prompt'].strip() or '(empty prompt)'}", size=12, color=paper_cfg["text"]))
+			if not questions:
+				review_items.append(ft.Text("No questions in this section.", size=12, color=paper_cfg["muted"]))
+
+			def send_missed_to_quiz(_):
+				payloads = [
+					{
+						"type": "identification",
+						"question": q["prompt"].strip(),
+						"answer": q["answer"].strip() or f"Review {sec.heading} and answer from memory.",
+					}
+					for q in missed if q["prompt"].strip()
+				]
+				if not payloads:
+					on_status("Add question text before sending to a quiz.")
+					return
+				title = f"{document.title} - {sec.heading} SQ3R"
+				try:
+					self.quizzes_dir.mkdir(parents=True, exist_ok=True)
+					path = unique_file_path(self.quizzes_dir, title, ".json", fallback="SQ3R quiz")
+					save_quiz(title, payloads, str(path))
+					add_material(self.course_id_getter(), title, "quiz", str(path))
+				except (OSError, ValueError) as error:
+					on_status(f"Could not create quiz: {error}")
+					return
+				on_status(f"Saved {len(payloads)} missed question(s) to quiz '{path.name}'.")
+				on_refresh()
+
+			def send_missed_to_cards(_):
+				existing_fronts = {card.front.strip().casefold() for card in document.cards}
+				added = 0
+				for q in missed:
+					prompt = q["prompt"].strip()
+					if not prompt or prompt.casefold() in existing_fronts:
+						continue
+					document.cards.append(Flashcard(
+						front=prompt,
+						back=q["answer"].strip() or f"Review: {sec.heading}",
+						section_id=sec.id,
+						tags=["sq3r"],
+					))
+					existing_fronts.add(prompt.casefold())
+					added += 1
+				if added:
+					on_dirty()
+				on_status(f"Added {added} missed question(s) to Flashcards." if added else "Missed questions are already in Flashcards.")
+				on_refresh()
+
+			def mark_reviewed(_):
+				state["step_status"]["review"] = _sq3r_now()
+				persist()
+				on_status(f"Marked section reviewed: {sec.heading}.")
+				on_refresh()
+
+			review_items.append(ft.Row([
+				_paper_outline_btn("Send missed to Quiz", ft.Icons.QUIZ, send_missed_to_quiz, disabled=not missed),
+				_paper_outline_btn("Send missed to Flashcards", ft.Icons.STYLE_OUTLINED, send_missed_to_cards, disabled=not missed),
+			], spacing=8, wrap=True))
+			reviewed_done = state["step_status"].get("review", "")
+			review_items.append(ft.Row([
+				_paper_ghost_btn("Back", ft.Icons.ARROW_BACK, lambda _: go_step("recite")),
+				t.primary_button("Reviewed ✓" if reviewed_done else "Mark reviewed", ft.Icons.CHECK, mark_reviewed),
+				_paper_ghost_btn("Revisit", ft.Icons.REFRESH, lambda _: go_step("survey")),
+			], spacing=8, wrap=True))
+			if reviewed_done:
+				review_items.append(ft.Text(f"Last reviewed: {_sq3r_short_time(reviewed_done)}", size=11, color=paper_cfg["muted"]))
+			step_body = [paper_card(review_items)]
+
+		return [toolbar, stepper, *step_body]
