@@ -7,6 +7,7 @@ import sys
 import flet as ft
 
 import theme as t
+from components.accessibility import sr, sr_heading
 from components.study_modes import (
 	BlurtController,
 	ClozeController,
@@ -1622,11 +1623,12 @@ def build_view(
 				ft.PopupMenuItem(
 					content=f"{'✓ ' if mode_id == cur_id else ''}{label}",
 					icon=icon_name,
-					on_click=lambda _, m=mode_id: set_view_mode(m),
-				)
-				for mode_id, label, icon_name in available_modes
-			],
-		)
+									on_click=lambda _, m=mode_id: set_view_mode(m),
+			)
+			for mode_id, label, icon_name in available_modes
+		],
+	)
+		mode_menu = sr(mode_menu, f"Study mode: {cur_label}. Open to switch study mode.", button=True)
 
 		export_btn = t.icon_button(
 			ft.Icons.PICTURE_AS_PDF_OUTLINED,
@@ -1654,7 +1656,7 @@ def build_view(
 			if on_close:
 				title_row.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", request_close, color=t.TEXT))
 			title_row.extend([
-				ft.Text(document.title, size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True),
+				sr_heading(ft.Text(document.title, size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True), level=1),
 				unsaved_pill,
 				save_btn,
 			])
@@ -2207,7 +2209,7 @@ def build_view(
 	page.on_resize = on_resize
 
 	status_bar = ft.Container(
-		content=ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=t.MUTED), status], spacing=8),
+		content=sr(ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=t.MUTED), status], spacing=8), "Status message", live_region=True),
 		padding=ft.Padding.symmetric(horizontal=12, vertical=8),
 		bgcolor=t.PANEL,
 		border_radius=10,

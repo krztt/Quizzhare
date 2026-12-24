@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 import inspect
 import json
 import logging
@@ -8,6 +9,18 @@ import flet as ft
 
 import database
 import theme as t
+from components.accessibility import sr, sr_heading
+from components.analytics_view import build_view as build_analytics_view
+from components.backup_tools import (
+	BACKUP_EXT,
+	create_encrypted_backup,
+	restore_encrypted_backup,
+)
+from components.peer_share import (
+	SHARE_EXT,
+	create_share_file,
+	import_share_file,
+)
 from components.pdf_viewer import (
 	build_view as build_pdf_view,
 	load_best_document,
@@ -33,7 +46,7 @@ EXPORTS_DIR = ASSETS_DIR / "exports"
 QUIZZES_DIR = ASSETS_DIR / "quizzes"
 IMPORTS_DIR = ASSETS_DIR / "imports"
 
-ALLOWED_IMPORT_EXTENSIONS = ["pdf", "revx", "json"]
+ALLOWED_IMPORT_EXTENSIONS = ["pdf", "revx", "json", "qshare"]
 DOC_EXTENSIONS = {".pdf", ".revx"}
 
 REVIEWER_TEMPLATES: list[dict] = [
@@ -877,7 +890,7 @@ def main(page: ft.Page):
 	stats_row = ft.Row(spacing=10, wrap=True)
 	grid_area = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO)
 	status_bar = ft.Container(
-		content=ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=t.MUTED), status_text], spacing=8),
+		content=sr(ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=t.MUTED), status_text], spacing=8), "Status message", live_region=True),
 		padding=ft.Padding.symmetric(horizontal=12, vertical=8),
 		bgcolor=t.PANEL,
 		border_radius=10,
@@ -1186,7 +1199,7 @@ def main(page: ft.Page):
 		))
 
 	def open_import_dialog(_=None):
-		path_field = t.text_field("File path", hint_text="Browse or paste path to .pdf, .revx, or .json", expand=True)
+		path_field = t.text_field("File path", hint_text="Browse or paste path to .pdf, .revx, .json, or .qshare", expand=True)
 		title_field = t.text_field("Display title (optional)")
 		course_dd = t.dropdown(
 			"Course (optional)",
@@ -1237,10 +1250,34 @@ def main(page: ft.Page):
 				page.update()
 				return
 			ext = src.suffix.lower()
-			if ext not in DOC_EXTENSIONS and ext != ".json":
+			if ext not in DOC_EXTENSIONS and ext not in {".json", ".qshare"}:
 				err.value = f"Unsupported file type '{ext}'. Allowed: {', '.join(ALLOWED_IMPORT_EXTENSIONS)}"
 				err.visible = True
 				page.update()
+				return
+
+			if ext == ".qshare":
+				try:
+					summary = import_share_file(
+						src,
+						reviewers_dir=REVIEWERS_DIR,
+						quizzes_dir=QUIZZES_DIR,
+						imports_dir=IMPORTS_DIR,
+					)
+				except Exception as error:
+					err.value = f"Could not import share file: {error}"
+					err.visible = True
+					page.update()
+					return
+				page.pop_dialog()
+				refresh_data()
+				imported_count = len(summary["imported"])
+				skipped_count = len(summary["skipped"])
+				message = f"Imported {imported_count} shared item(s)."
+				if skipped_count:
+					message += f" Skipped {skipped_count} duplicate or invalid item(s)."
+				show_status(message)
+				render_library()
 				return
 
 			dest = src
@@ -1286,6 +1323,170 @@ def main(page: ft.Page):
 				t.primary_button("Import & open", ft.Icons.UPLOAD_FILE, confirm_import),
 			],
 		))
+
+	def share_material(item: MaterialItem):
+		src = Path(item.file_path) if item.file_path else None
+		if not src or not src.is_file():
+			rev = resolve_reviewer_path(item.file_path, REVIEWERS_DIR) if item.file_path else None
+			if rev and rev.is_file():
+				src = rev
+		if not src or not src.is_file():
+			_show_error_dialog(page, "Share failed", f"Could not find the file for '{item.title}'.", show_status)
+			return
+		cmap = course_name_map()
+		try:
+			out = unique_file_path(EXPORTS_DIR, f"{item.title}_share", SHARE_EXT, fallback="shared")
+			created = create_share_file(out, [{
+				"title": item.title,
+				"material_type": "quiz" if _is_quiz_material(item) else "reviewer",
+				"file_path": str(src),
+				"course_name": cmap.get(item.course_id or -1, ""),
+			}])
+		except Exception as error:
+			_show_error_dialog(page, "Share failed", str(error), show_status)
+			return
+		show_status(f"Created share file: {created.name}")
+		page.show_dialog(t.dialog_shell(
+			"Share file ready",
+			ft.Column([
+				ft.Text("Send this file to another learner. They can open it with Import in Quizzhare.", color=t.TEXT, size=13),
+				ft.Text(str(created), color=t.MUTED, size=12, selectable=True),
+			], spacing=6, tight=True, width=t.dialog_content_width(page, 420)),
+			[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
+		))
+		page.update()
+
+	def open_analytics_view(_=None):
+		in_subview[0] = True
+		page.controls.clear()
+		page.add(build_analytics_view(page, on_close=return_to_library))
+		page.update()
+
+	def open_backup_dialog(_=None):
+		pw_field = t.text_field("Backup password (at least 4 characters)", password=True, can_reveal_password=True)
+		pw_confirm = t.text_field("Repeat password", password=True, can_reveal_password=True)
+		inc_reviewers = ft.Checkbox(label="Include reviewers and quizzes files", value=True)
+		inc_exports = ft.Checkbox(label="Include exported PDFs and share files", value=False)
+		create_err = ft.Text("", color=t.DANGER, size=12, visible=False)
+		restore_path = t.text_field("Backup file path (.qzb)", hint_text=f"Example: {EXPORTS_DIR.name}/backup_{BACKUP_EXT}")
+		restore_pw = t.text_field("Backup password", password=True, can_reveal_password=True)
+		restore_err = ft.Text("", color=t.DANGER, size=12, visible=False)
+
+		def do_create(_=None):
+			pw = pw_field.value or ""
+			if len(pw) < 4:
+				create_err.value = "Use a password with at least 4 characters."
+				create_err.visible = True
+				page.update()
+				return
+			if pw != (pw_confirm.value or ""):
+				create_err.value = "The passwords do not match."
+				create_err.visible = True
+				page.update()
+				return
+			stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+			out = unique_file_path(EXPORTS_DIR, f"quizzhare_backup_{stamp}", BACKUP_EXT, fallback="quizzhare_backup")
+			try:
+				created = create_encrypted_backup(
+					out,
+					pw,
+					include_reviewers=bool(inc_reviewers.value),
+					include_exports=bool(inc_exports.value),
+				)
+			except Exception as error:
+				create_err.value = f"Backup failed: {error}"
+				create_err.visible = True
+				page.update()
+				return
+			page.pop_dialog()
+			show_status(f"Created encrypted backup: {created.name}")
+			page.show_dialog(t.dialog_shell(
+				"Encrypted backup created",
+				ft.Column([
+					ft.Text("Keep the password safe. It cannot be recovered.", color=t.MUTED, size=12),
+					ft.Text(str(created), color=t.TEXT, size=12, selectable=True),
+				], spacing=6, tight=True, width=t.dialog_content_width(page, 420)),
+				[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
+			))
+			page.update()
+
+		def do_restore(_=None):
+			raw = (restore_path.value or "").strip().strip('"')
+			pw = restore_pw.value or ""
+			if not raw:
+				restore_err.value = "Enter the backup file path."
+				restore_err.visible = True
+				page.update()
+				return
+			if not pw:
+				restore_err.value = "Enter the backup password."
+				restore_err.visible = True
+				page.update()
+				return
+
+			def confirm_restore(_):
+				page.pop_dialog()
+				try:
+					summary = restore_encrypted_backup(raw, pw)
+				except Exception as error:
+					_show_error_dialog(page, "Restore failed", str(error), show_status)
+					return
+				try:
+					database.init_db()
+				except Exception:
+					pass
+				refresh_data()
+				if not in_subview[0]:
+					render_library()
+				show_status(f"Restored backup. {summary.get('restored_files', 0)} file(s) restored.")
+				page.show_dialog(t.dialog_shell(
+					"Backup restored",
+					ft.Text(
+						f"Study progress was restored. Files restored: {summary.get('restored_files', 0)}.",
+						color=t.MUTED, size=13, width=t.dialog_content_width(page, 400),
+					),
+					[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
+				))
+				page.update()
+
+			page.show_dialog(t.dialog_shell(
+				"Restore backup?",
+				ft.Text(
+					"This replaces your current study progress with the backup. A safety copy of the current database is saved as local_reviewer.db.before-restore.bak.",
+					color=t.MUTED, width=t.dialog_content_width(page, 380),
+				),
+				[
+					t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
+					t.danger_button("Restore", ft.Icons.RESTORE, confirm_restore),
+				],
+			))
+			page.update()
+
+		page.show_dialog(t.dialog_shell(
+			"Backup & Restore",
+			ft.Container(
+				content=ft.Column([
+					ft.Text("Create encrypted backup", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+					ft.Text("Protect study progress and files with a password. All data stays on your computer.", size=12, color=t.MUTED),
+					pw_field,
+					pw_confirm,
+					inc_reviewers,
+					inc_exports,
+					create_err,
+					ft.Row([t.primary_button("Create encrypted backup", ft.Icons.LOCK_OUTLINE, do_create)], alignment=ft.MainAxisAlignment.END),
+					ft.Divider(color=t.LINE, height=14),
+					ft.Text("Restore from backup", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+					restore_path,
+					restore_pw,
+					restore_err,
+					ft.Row([t.danger_button("Restore backup", ft.Icons.RESTORE, do_restore)], alignment=ft.MainAxisAlignment.END),
+				], spacing=8, tight=True, scroll=ft.ScrollMode.AUTO),
+				width=t.dialog_content_width(page, 460),
+				height=min(480, max(220, int((page.height or 720) * 0.72))),
+			),
+			[t.ghost_button("Close", on_click=lambda _: page.pop_dialog())],
+		))
+		page.update()
 
 	# ── Sidebar / Mobile Navigation Drawer ─────────────────────────────────
 	def select_course(course_id: int | None, close_sheet: bool = False):
@@ -1361,6 +1562,28 @@ def main(page: ft.Page):
 					on_click=lambda _, cid=course.id: select_course(cid, close_sheet=in_sheet),
 				))
 
+		nav_items.append(ft.Divider(color=t.LINE, height=10))
+		nav_items.append(ft.Container(
+			content=sr(ft.Row([
+				ft.Icon(ft.Icons.INSIGHTS_OUTLINED, size=18, color=t.PRIMARY),
+				ft.Text("Mastery & Progress", size=13, color=t.TEXT, expand=True),
+			], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER), "Open Mastery and Progress dashboard", button=True),
+			padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+			border_radius=10,
+			ink=True,
+			on_click=lambda _: ((page.pop_dialog() if in_sheet else None), open_analytics_view()),
+		))
+		nav_items.append(ft.Container(
+			content=sr(ft.Row([
+				ft.Icon(ft.Icons.SHIELD_OUTLINED, size=18, color=t.PRIMARY),
+				ft.Text("Backup & Restore", size=13, color=t.TEXT, expand=True),
+			], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER), "Open Backup and Restore dialog", button=True),
+			padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+			border_radius=10,
+			ink=True,
+			on_click=lambda _: ((page.pop_dialog() if in_sheet else None), open_backup_dialog()),
+		))
+
 		header = ft.Row([
 			ft.Icon(ft.Icons.MENU_BOOK_ROUNDED, size=22, color=t.PRIMARY),
 			ft.Text("Quizzhare", size=17, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True),
@@ -1424,6 +1647,7 @@ def main(page: ft.Page):
 			bgcolor=t.PRIMARY_SOFT if active else t.RAISED,
 			border=ft.Border.all(1, t.PRIMARY if active else t.LINE),
 			ink=True,
+			tooltip=f"Filter: {label}" + (" (active)" if active else ""),
 			on_click=lambda _, k=key: (type_filter.__setitem__(0, k), render_grid_only()),
 		)
 
@@ -1494,6 +1718,13 @@ def main(page: ft.Page):
 				),
 				color=t.TEXT,
 			))
+		if not missing:
+			actions.append(t.icon_button(
+				ft.Icons.SHARE_OUTLINED,
+				"Create share file for another learner",
+				lambda _, m=item: share_material(m),
+				color=t.TEXT,
+			))
 		if _can_delete_material() and item.id is not None:
 			actions.append(t.icon_button(
 				ft.Icons.DELETE_OUTLINE,
@@ -1505,7 +1736,7 @@ def main(page: ft.Page):
 		icon_name = ft.Icons.QUIZ_OUTLINED if is_quiz else (
 			ft.Icons.PICTURE_AS_PDF if badge_text == "PDF" else ft.Icons.DESCRIPTION_OUTLINED
 		)
-		return ft.Container(
+		return sr(ft.Container(
 			content=ft.Column([
 				ft.Row([
 					ft.Container(
@@ -1546,7 +1777,7 @@ def main(page: ft.Page):
 			border=ft.Border.all(1, t.LINE),
 			ink=True,
 			on_click=lambda _, m=item: open_material(m),
-		)
+		), f"Open {item.title}. {badge_text}.", button=True, expand=True)
 
 	def _build_filter_row():
 		chip_controls.clear()
@@ -1630,7 +1861,7 @@ def main(page: ft.Page):
 		if narrow[0]:
 			topbar_row.controls = [
 				t.icon_button(ft.Icons.MENU, "Courses & menu", open_mobile_menu, color=t.TEXT),
-				ft.Text(active_title, size=18, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+				sr_heading(ft.Text(active_title, size=18, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), level=1),
 			]
 			topbar_actions_row.controls = [
 				t.icon_button(ft.Icons.UPLOAD_FILE, "Import file", open_import_dialog, color=t.TEXT),
@@ -1640,7 +1871,7 @@ def main(page: ft.Page):
 			topbar_host.controls = [topbar_row, topbar_actions_row]
 		else:
 			topbar_row.controls = [
-				ft.Text(active_title, size=20, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+				sr_heading(ft.Text(active_title, size=20, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), level=1),
 				t.ghost_button("Import", ft.Icons.UPLOAD_FILE, open_import_dialog),
 				t.secondary_button("New Quiz", ft.Icons.QUIZ_OUTLINED, open_new_quiz_dialog),
 				t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),

@@ -655,3 +655,204 @@ def delete_sq3r_state(material_id: int, section_id: str) -> bool:
 			(int(material_id), str(section_id)),
 		)
 		return cursor.rowcount > 0
+
+
+# ── Mastery analytics ──────────────────────────────────────────────────────
+_SQ3R_STEP_KEYS = ("survey", "question", "read", "recite", "review")
+
+
+def _parse_timestamp(raw: Any) -> datetime | None:
+	text = str(raw or "").strip()
+	if not text:
+		return None
+	try:
+		parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	if parsed.tzinfo is None:
+		parsed = parsed.replace(tzinfo=timezone.utc)
+	return parsed.astimezone()
+
+
+def get_analytics_snapshot(days: int = 14) -> dict[str, Any]:
+	"""Aggregate local study history into progress and weak-area stats."""
+	days = max(1, int(days))
+	courses = {int(row[0]): str(row[1]) for row in get_courses()}
+	materials: dict[int, dict[str, Any]] = {}
+	with _get_connection() as conn:
+		for row in conn.execute(
+			"SELECT id, course_id, title, material_type FROM materials ORDER BY title COLLATE NOCASE ASC"
+		).fetchall():
+			materials[int(row["id"])] = {
+				"material_id": int(row["id"]),
+				"title": str(row["title"] or "Untitled"),
+				"material_type": str(row["material_type"] or "").lower(),
+				"course_name": courses.get(int(row["course_id"])) if row["course_id"] else None,
+				"cards": {"total": 0, "new": 0, "learning": 0, "reviewing": 0, "mastered": 0, "due": 0},
+				"sessions": 0,
+				"minutes": 0,
+				"blurt_attempts": 0,
+				"blurt_matched": 0,
+				"blurt_missing": 0,
+				"sq3r_sections": 0,
+				"sq3r_completed": 0,
+				"last_activity": "",
+			}
+		card_rows = conn.execute(
+			"SELECT material_id, card_id, mastery, due_at, lapses, reps, last_reviewed_at FROM card_srs_state"
+		).fetchall()
+		session_rows = conn.execute(
+			"SELECT material_id, focus_minutes, completed_at FROM study_sessions"
+		).fetchall()
+		blurt_rows = conn.execute(
+			"SELECT material_id, section_id, matched_count, missing_count, created_at FROM blurt_attempts"
+		).fetchall()
+		sq3r_rows = conn.execute(
+			"SELECT material_id, section_id, step_status, updated_at FROM sq3r_state"
+		).fetchall()
+
+	def touch(mat: dict[str, Any] | None, raw_ts: Any) -> None:
+		if mat is None:
+			return
+		stamp = str(raw_ts or "")
+		if stamp and stamp > mat["last_activity"]:
+			mat["last_activity"] = stamp
+
+	now_local = datetime.now().astimezone()
+	day_keys = [(now_local.date().toordinal() - offset) for offset in range(days - 1, -1, -1)]
+	day_labels = {ordinal: datetime.fromordinal(ordinal).strftime("%b %d") for ordinal in day_keys}
+	activity = {
+		ordinal: {"date": day_labels[ordinal], "minutes": 0, "reviews": 0, "blurt": 0, "sq3r": 0}
+		for ordinal in day_keys
+	}
+
+	def bump_activity(raw_ts: Any, field: str, amount: int = 1) -> None:
+		parsed = _parse_timestamp(raw_ts)
+		if parsed is None:
+			return
+		bucket = activity.get(parsed.date().toordinal())
+		if bucket is not None:
+			bucket[field] += amount
+
+	weak_cards: list[dict[str, Any]] = []
+	for row in card_rows:
+		mid = int(row["material_id"])
+		mat = materials.get(mid)
+		if mat is None:
+			continue
+		counts = mat["cards"]
+		counts["total"] += 1
+		label = str(row["mastery"] or "New").lower()
+		if label in counts:
+			counts[label] += 1
+		else:
+			counts["new"] += 1
+		parsed_due = _parse_timestamp(row["due_at"])
+		if parsed_due is None or parsed_due <= now_local:
+			counts["due"] += 1
+		touch(mat, row["last_reviewed_at"])
+		bump_activity(row["last_reviewed_at"], "reviews")
+		if int(row["lapses"] or 0) > 0:
+			weak_cards.append({
+				"material_id": mid,
+				"material_title": mat["title"],
+				"card_id": str(row["card_id"] or ""),
+				"mastery": str(row["mastery"] or "New"),
+				"lapses": int(row["lapses"] or 0),
+				"reps": int(row["reps"] or 0),
+				"last_reviewed_at": str(row["last_reviewed_at"] or ""),
+			})
+
+	for row in session_rows:
+		mid = int(row["material_id"]) if row["material_id"] is not None else None
+		mat = materials.get(mid) if mid is not None else None
+		minutes = int(row["focus_minutes"] or 0)
+		if mat is not None:
+			mat["sessions"] += 1
+			mat["minutes"] += minutes
+			touch(mat, row["completed_at"])
+		bump_activity(row["completed_at"], "minutes", minutes)
+
+	weak_sections_map: dict[tuple[int, str], dict[str, Any]] = {}
+	for row in blurt_rows:
+		mid = int(row["material_id"])
+		mat = materials.get(mid)
+		if mat is None:
+			continue
+		matched = int(row["matched_count"] or 0)
+		missing = int(row["missing_count"] or 0)
+		mat["blurt_attempts"] += 1
+		mat["blurt_matched"] += matched
+		mat["blurt_missing"] += missing
+		touch(mat, row["created_at"])
+		bump_activity(row["created_at"], "blurt")
+		section_id = str(row["section_id"] or "")
+		if matched + missing <= 0:
+			continue
+		key = (mid, section_id)
+		entry = weak_sections_map.setdefault(key, {
+			"material_id": mid,
+			"material_title": mat["title"],
+			"section_id": section_id,
+			"attempts": 0,
+			"matched": 0,
+			"missing": 0,
+		})
+		entry["attempts"] += 1
+		entry["matched"] += matched
+		entry["missing"] += missing
+
+	for row in sq3r_rows:
+		mid = int(row["material_id"])
+		mat = materials.get(mid)
+		if mat is None:
+			continue
+		status = _json_load(row["step_status"], {})
+		mat["sq3r_sections"] += 1
+		if all(bool(status.get(key)) for key in _SQ3R_STEP_KEYS):
+			mat["sq3r_completed"] += 1
+		touch(mat, row["updated_at"])
+		bump_activity(row["updated_at"], "sq3r")
+
+	per_material: list[dict[str, Any]] = []
+	for mat in materials.values():
+		denom = mat["blurt_matched"] + mat["blurt_missing"]
+		mat["blurt_score"] = round(mat["blurt_matched"] / denom * 100) if denom else None
+		cards = mat["cards"]
+		mat["mastery_percent"] = round(cards["mastered"] / cards["total"] * 100) if cards["total"] else None
+		if mat["material_type"] == "quiz":
+			continue
+		per_material.append(mat)
+
+	weak_sections: list[dict[str, Any]] = []
+	for entry in weak_sections_map.values():
+		denom = entry["matched"] + entry["missing"]
+		entry["score"] = round(entry["matched"] / denom * 100) if denom else 0
+		weak_sections.append(entry)
+	weak_sections.sort(key=lambda item: (item["score"], -item["attempts"]))
+	weak_cards.sort(key=lambda item: (-item["lapses"], item["reps"]))
+
+	card_total = sum(mat["cards"]["total"] for mat in per_material)
+	card_mastered = sum(mat["cards"]["mastered"] for mat in per_material)
+	blurt_matched = sum(mat["blurt_matched"] for mat in per_material)
+	blurt_missing = sum(mat["blurt_missing"] for mat in per_material)
+	blurt_denom = blurt_matched + blurt_missing
+	return {
+		"overall": {
+			"courses": len(courses),
+			"materials": len(materials),
+			"cards_total": card_total,
+			"cards_mastered": card_mastered,
+			"cards_due": sum(mat["cards"]["due"] for mat in per_material),
+			"sessions": sum(mat["sessions"] for mat in per_material),
+			"minutes": sum(mat["minutes"] for mat in per_material),
+			"blurt_attempts": sum(mat["blurt_attempts"] for mat in per_material),
+			"blurt_score": round(blurt_matched / blurt_denom * 100) if blurt_denom else None,
+			"sq3r_sections": sum(mat["sq3r_sections"] for mat in per_material),
+			"sq3r_completed": sum(mat["sq3r_completed"] for mat in per_material),
+		},
+		"materials": per_material,
+		"weak_sections": weak_sections[:8],
+		"weak_cards": weak_cards[:8],
+		"activity": [activity[ordinal] for ordinal in day_keys],
+	}

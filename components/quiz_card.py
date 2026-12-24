@@ -3,6 +3,7 @@ import sys
 import flet as ft
 
 import theme as t
+from components.accessibility import sr, sr_heading
 from file_handler import parse_quiz
 
 
@@ -122,7 +123,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 			on_click=lambda _, i=idx: choose(i),
 		)
 		option_tiles[idx] = (tile, marker, option)
-		return tile
+		return sr(tile, f"Option {idx + 1}: {option}", button=True)
 
 	# ── Question flow ──────────────────────────────────────────────────────
 	def render_question():
@@ -162,6 +163,11 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 						ft.Text(f"Correct answer: {correct_answer}", size=13, color=t.TEXT, selectable=True),
 					], spacing=2, expand=True),
 				], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START)
+			feedback.content = sr(
+				feedback.content,
+				"Correct" if is_correct else f"Not quite. Correct answer: {correct_answer}",
+				live_region=True,
+			)
 
 		def submit(_=None):
 			if submitted[0]:
@@ -212,7 +218,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 		results_surface[0] = None
 		question_text[0] = ft.Text(question["question"], size=19 if narrow[0] else 22, weight=ft.FontWeight.W_600, color=t.TEXT, selectable=True)
 		question_surface[0] = t.surface(
-			question_text[0],
+			sr_heading(question_text[0], level=2),
 			padding=16 if narrow[0] else 24,
 			radius=16,
 		)
@@ -278,8 +284,8 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 
 	# ── Layout ─────────────────────────────────────────────────────────────
 	header_controls.append(ft.Column([
-		ft.Text(quiz["title"], size=22, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-		step_label,
+		sr_heading(ft.Text(quiz["title"], size=22, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), level=1),
+		sr(step_label, "Quiz progress", live_region=True),
 	], spacing=0, expand=True))
 
 	content = ft.ResponsiveRow([

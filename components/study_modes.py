@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 import math
+import random
 import re
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ import flet as ft
 
 import theme as t
 from components import srs_engine
+from components.accessibility import sr, sr_heading
 from components.pdf_maker import (
 	PDF_TEMPLATES,
 	PdfExportOptions,
@@ -581,6 +583,8 @@ class ClozeController:
 		self.revealed_ids: set[str] = set()
 		self.grades: dict[str, bool] = {}
 		self.show_hints = True
+		self.mix_sections = False
+		self._mix_seed = 1
 
 	def reset(self):
 		self.revealed_ids.clear()
@@ -603,7 +607,7 @@ class ClozeController:
 		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
 		warn_fg = paper_cfg.get("warn_fg", t.WARN)
 		card_width = min(CLOZE_CONTENT_WIDTH, max(280, content_width))
-		all_entries: list[HighlightEntry] = []
+		blank_items: list[tuple[DocumentSection, str, HighlightEntry]] = []
 		for sec in sections:
 			sec.ensure_line_ids()
 			for lid, line in zip(sec.line_ids, sec.content):
@@ -623,10 +627,11 @@ class ClozeController:
 					for p_entry in partials:
 						if p_entry.start < cursor:
 							continue
-						all_entries.append(p_entry)
+						blank_items.append((sec, line, p_entry))
 						cursor = p_entry.end
 				elif full_entry is not None:
-					all_entries.append(full_entry)
+					blank_items.append((sec, line, full_entry))
+		all_entries = [entry for _, _, entry in blank_items]
 
 		got_count = sum(1 for e in all_entries if self.grades.get(e.id) is True)
 		miss_count = sum(1 for e in all_entries if self.grades.get(e.id) is False)
@@ -647,6 +652,12 @@ class ClozeController:
 			self.show_hints = bool(e.control.value)
 			on_refresh()
 
+		def toggle_mix(e):
+			self.mix_sections = bool(e.control.value)
+			if self.mix_sections:
+				self._mix_seed = random.randrange(1_000_000)
+			on_refresh()
+
 		toolbar = ft.Container(
 			content=ft.Row([
 				ft.Icon(ft.Icons.PSYCHOLOGY_OUTLINED, size=18, color=t.PRIMARY),
@@ -654,6 +665,7 @@ class ClozeController:
 				t.pill(f"Got it {got_count}/{total_blanks}", t.SUCCESS if got_count else t.MUTED),
 				t.pill(f"Missed {miss_count}", t.DANGER if miss_count else t.MUTED),
 				ft.Switch(label="Note hints", value=self.show_hints, on_change=toggle_hints),
+				ft.Switch(label="Mix sections", value=self.mix_sections, on_change=toggle_mix),
 				t.ghost_button("Reveal all", ft.Icons.VISIBILITY, reveal_all, disabled=total_blanks == 0),
 				t.ghost_button("Reset", ft.Icons.VISIBILITY_OFF, hide_reset, disabled=total_blanks == 0),
 				t.ghost_button("Edit highlights", ft.Icons.HIGHLIGHT_ALT, lambda _: on_switch_study()),
@@ -673,6 +685,16 @@ class ClozeController:
 				"Switch to Study mode and highlight key terms or sentences — they automatically become interactive fill-in-the-blank prompts here.",
 				action=t.primary_button("Go to Study mode", ft.Icons.AUTO_STORIES, lambda _: on_switch_study()),
 			))
+			return controls
+
+		if self.mix_sections:
+			order = list(range(len(blank_items)))
+			random.Random(self._mix_seed).shuffle(order)
+			for blank_idx in order:
+				section, line, entry = blank_items[blank_idx]
+				controls.append(self._mixed_prompt_card(
+					section, line, entry, paper_cfg, font_size, narrow, card_width, on_refresh,
+				))
 			return controls
 
 		for section in sections:
@@ -781,6 +803,92 @@ class ClozeController:
 
 		return controls
 
+	def _mixed_prompt_card(
+		self,
+		section: DocumentSection,
+		line: str,
+		entry: HighlightEntry,
+		paper_cfg: dict,
+		font_size: int,
+		narrow: bool,
+		card_width: int,
+		on_refresh,
+	) -> ft.Container:
+		is_dark = paper_cfg["dark"]
+		pal = t.HIGHLIGHT_PALETTE.get(entry.color, t.HIGHLIGHT_PALETTE["yellow"])
+		accent = pal[2]
+		bg_hi = pal[1 if is_dark else 0]
+		warn_fg = paper_cfg.get("warn_fg", t.WARN)
+		is_rev = entry.id in self.revealed_ids
+		line_controls: list[ft.Control] = []
+		if entry.is_full_line:
+			if is_rev:
+				line_controls.append(ft.Text(line, size=font_size, weight=ft.FontWeight.W_600, color=paper_cfg["text"]))
+			else:
+				prompt = f"Hint: {entry.note.strip()}" if self.show_hints and entry.note.strip() else "Hidden key line — recall it from memory, then tap to reveal."
+				line_controls.append(sr(ft.Container(
+					content=ft.Row([
+						ft.Icon(ft.Icons.LOCK_OUTLINE, size=16, color=accent),
+						ft.Text(prompt, size=13, color=paper_cfg["text"], italic=True, expand=True),
+						ft.Text("Reveal", size=12, weight=ft.FontWeight.W_700, color=warn_fg),
+					], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+					padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+					border_radius=8,
+					bgcolor=t.alpha(accent, 0.14 if is_dark else 0.2),
+					border=ft.Border.all(1, accent),
+					ink=True,
+					on_click=lambda _, eid=entry.id: (self.revealed_ids.add(eid), on_refresh()),
+				), label=f"Reveal hidden line from {section.heading}", button=True))
+		else:
+			row_items: list[ft.Control] = []
+			if entry.start and entry.start > 0:
+				_append_wrapped_words(row_items, line[:entry.start], font_size, paper_cfg["text"])
+			if is_rev:
+				row_items.append(ft.Container(
+					content=ft.Text(line[entry.start:entry.end], size=font_size, weight=ft.FontWeight.W_700, color=paper_cfg["text"]),
+					padding=ft.Padding.symmetric(horizontal=6, vertical=1),
+					border_radius=6,
+					bgcolor=bg_hi,
+					border=ft.Border.all(1, accent),
+				))
+			else:
+				answer = line[entry.start:entry.end].strip()
+				mask_len = max(5, min(14, len(answer)))
+				hint_suffix = f" ({entry.note.strip()[:22]})" if self.show_hints and entry.note.strip() else ""
+				row_items.append(sr(ft.Container(
+					content=ft.Text(f"{'•' * mask_len}{hint_suffix}", size=max(12, font_size - 1), weight=ft.FontWeight.W_600, color=warn_fg),
+					padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+					border_radius=6,
+					bgcolor=t.alpha(accent, 0.16 if is_dark else 0.22),
+					border=ft.Border.all(1, accent),
+					tooltip="Tap to reveal",
+					ink=True,
+					on_click=lambda _, eid=entry.id: (self.revealed_ids.add(eid), on_refresh()),
+				), label=f"Reveal blank in {section.heading}: {mask_len} letters", button=True))
+			if entry.end < len(line):
+				_append_wrapped_words(row_items, line[entry.end:], font_size, paper_cfg["text"])
+			line_controls.append(ft.Row(
+				row_items,
+				wrap=True,
+				spacing=0,
+				run_spacing=6,
+				vertical_alignment=ft.CrossAxisAlignment.CENTER,
+			))
+		children: list[ft.Control] = [
+			sr_heading(ft.Text(section.heading, size=12, weight=ft.FontWeight.W_700, color=paper_cfg["muted"]), level=3),
+			*line_controls,
+		]
+		if is_rev:
+			children.append(self._grade_controls(entry, accent, paper_cfg, on_refresh))
+		return ft.Container(
+			content=ft.Column(children, spacing=8),
+			width=card_width,
+			padding=14 if narrow else 16,
+			bgcolor=paper_cfg["bg"],
+			border_radius=12,
+			border=ft.Border.all(1, paper_cfg["border"]),
+		)
+
 	def _grade_controls(self, entry: HighlightEntry, accent: str, paper_cfg: dict, on_refresh) -> ft.Container:
 		grade = self.grades.get(entry.id)
 		is_dark = paper_cfg["dark"]
@@ -800,22 +908,22 @@ class ClozeController:
 					size=11,
 					color=paper_cfg["muted"],
 				),
-				ft.Container(
+				sr(ft.Container(
 					content=ft.Text("Got it", size=11, weight=ft.FontWeight.W_600, color=graded_text if grade is True else success_fg),
 					padding=ft.Padding.symmetric(horizontal=8, vertical=3),
 					border_radius=6,
 					bgcolor=success_fg if grade is True else t.alpha(success_fg, 0.14),
 					ink=True,
 					on_click=lambda _: grade_entry(True),
-				),
-				ft.Container(
+				), label="Mark blank as got it", button=True),
+				sr(ft.Container(
 					content=ft.Text("Missed", size=11, weight=ft.FontWeight.W_600, color=graded_text if grade is False else danger_fg),
 					padding=ft.Padding.symmetric(horizontal=8, vertical=3),
 					border_radius=6,
 					bgcolor=danger_fg if grade is False else t.alpha(danger_fg, 0.14),
 					ink=True,
 					on_click=lambda _: grade_entry(False),
-				),
+				), label="Mark blank as missed", button=True),
 				ft.IconButton(
 					ft.Icons.VISIBILITY_OFF_OUTLINED,
 					icon_size=14,
@@ -1117,6 +1225,7 @@ class FlashcardsController:
 		self.material_id = material_id
 		self.include_highlights = True
 		self.interleave = False
+		self.mix_sections = False
 		self.cram_all = False
 		self.show_back = False
 		self.queue: list[Flashcard] = []
@@ -1146,6 +1255,7 @@ class FlashcardsController:
 			self.srs_map,
 			cram_all=self.cram_all,
 			interleave=self.interleave,
+			cross_section=self.mix_sections,
 		)
 		self.queue_index = 0
 		self.show_back = False
@@ -1389,6 +1499,11 @@ class FlashcardsController:
 			self._rebuild_queue(document)
 			on_refresh()
 
+		def toggle_mix_sections(e):
+			self.mix_sections = bool(e.control.value)
+			self._rebuild_queue(document)
+			on_refresh()
+
 		def toggle_cram(e):
 			self.cram_all = bool(e.control.value)
 			self._rebuild_queue(document)
@@ -1410,6 +1525,7 @@ class FlashcardsController:
 				ft.Row([
 					ft.Switch(label="Include highlights", value=self.include_highlights, on_change=toggle_highlights),
 					ft.Switch(label="Interleave (shuffle)", value=self.interleave, on_change=toggle_interleave),
+					ft.Switch(label="Mix sections", value=self.mix_sections, on_change=toggle_mix_sections),
 					ft.Switch(label="Practice all (cram)", value=self.cram_all, on_change=toggle_cram),
 					*(
 						[ft.Text("Not in a course yet: progress stays in memory. Add it to a course in the library to save progress.", size=11, color=t.WARN)]
@@ -1529,6 +1645,12 @@ class FlashcardsController:
 			ink=True,
 			on_click=lambda _: (setattr(self, "show_back", not self.show_back), on_refresh()),
 		)
+		face_label = (
+			f"Flashcard {self.queue_index + 1} of {len(self.queue)}. "
+			f"{'Answer' if self.show_back else 'Question'}: {card.back if self.show_back else card.front}. "
+			f"Activate to {'show the question' if self.show_back else 'show the answer'}."
+		)
+		flashcard_face = sr(flashcard_face, face_label, button=True)
 
 		progress_bar = ft.Container(
 			content=ft.ProgressBar(value=progress_val, color=t.PRIMARY, bgcolor=t.RAISED, bar_height=6),
@@ -1545,7 +1667,7 @@ class FlashcardsController:
 			rating_btns = []
 			for idx, key in enumerate(srs_engine.RATING_KEYS, start=1):
 				col = _RATING_COLORS[key]
-				rating_btns.append(ft.Container(
+				rating_btns.append(sr(ft.Container(
 					content=ft.Column([
 						ft.Text(f"{srs_engine.RATING_LABELS[key]} ({idx})", size=13, weight=ft.FontWeight.W_700, color=col),
 						ft.Text(intervals[key], size=11, color=t.MUTED),
@@ -1556,7 +1678,7 @@ class FlashcardsController:
 					border=ft.Border.all(1.5, col),
 					ink=True,
 					on_click=lambda _, rk=key: self._rate_current(document, rk, on_refresh, on_status),
-				))
+				), label=f"Rate {srs_engine.RATING_LABELS[key]}. Next review in {intervals[key]}.", button=True))
 			action_row = ft.Row(rating_btns, spacing=10, alignment=ft.MainAxisAlignment.CENTER, wrap=True)
 
 		controls.extend([progress_bar, flashcard_face, action_row])

@@ -40,9 +40,11 @@ def test_parse_document_supports_reviewer_annotations(tmp_path):
     assert document.title == "Sample reviewer"
     assert document.sections[0].heading == "Page 1"
     assert document.sections[0].content[1] == "Beta"
-    assert document.annotations["Page 1"]["Alpha"] == "Focus here"
-    assert document.annotations["Page 1"]["Beta"] == "Check this line"
-    assert document.highlights["Page 1"] == {"Beta"}
+    section_id = document.sections[0].id
+    assert document.annotations[section_id]["Alpha"] == "Focus here"
+    assert document.annotations[section_id]["Beta"] == "Check this line"
+    # Legacy notes become full-line annotation entries, so both lines are highlighted.
+    assert document.highlights[section_id] == {"Alpha", "Beta"}
     assert document.sections[0].highlight_ranges == {"1": [(0, 5)]}
 
     saved_path = tmp_path / "roundtrip.revx"
@@ -68,7 +70,7 @@ def test_course_and_material_crud(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "test.db"))
     database.initialize_database()
 
-    course_id = database.create_course("Biology")
+    course_id = database.add_course("Biology")
     database.add_material(course_id, "Cell Quiz", "quiz", "cell-quiz.json")
     material_id = database.get_materials(course_id)[0][0]
 

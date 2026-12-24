@@ -339,33 +339,62 @@ def summarize_deck(cards: list[Any], srs_map: dict[str, dict], now: datetime | N
 	return counts
 
 
+def interleave_sections(cards: list[Any]) -> list[Any]:
+	"""Shuffle each section, then deal cards across sections without repeats."""
+	groups: dict[str, list[Any]] = {}
+	order: list[str] = []
+	for card in cards:
+		key = str(getattr(card, "section_id", "") or "")
+		if key not in groups:
+			groups[key] = []
+			order.append(key)
+		groups[key].append(card)
+	for key in order:
+		random.shuffle(groups[key])
+	random.shuffle(order)
+	result: list[Any] = []
+	last_key: str | None = None
+	while True:
+		available = [key for key in order if groups[key]]
+		if not available:
+			return result
+		choices = [key for key in available if key != last_key] or available
+		key = max(choices, key=lambda group_key: len(groups[group_key]))
+		result.append(groups[key].pop(0))
+		last_key = key
+
+
 def build_study_queue(
 	cards: list[Any],
 	srs_map: dict[str, dict],
 	cram_all: bool = False,
 	interleave: bool = False,
 	now: datetime | None = None,
+	cross_section: bool = False,
 ) -> list[Any]:
 	ref_now = now or utc_now()
 	if cram_all:
 		queue = list(cards)
 		if interleave:
 			random.shuffle(queue)
-		return queue
-
-	review_due: list[Any] = []
-	new_cards: list[Any] = []
-	for card in cards:
-		rec = srs_map.get(card.id)
-		if not rec or mastery_label(rec) == "New":
-			new_cards.append(card)
-		elif is_due(rec, ref_now):
-			review_due.append(card)
-
-	if interleave:
-		random.shuffle(review_due)
-		random.shuffle(new_cards)
 	else:
-		review_due.sort(key=lambda c: _parse_iso((srs_map.get(c.id) or {}).get("due_at")) or ref_now)
+		review_due: list[Any] = []
+		new_cards: list[Any] = []
+		for card in cards:
+			rec = srs_map.get(card.id)
+			if not rec or mastery_label(rec) == "New":
+				new_cards.append(card)
+			elif is_due(rec, ref_now):
+				review_due.append(card)
 
-	return review_due + new_cards
+		if interleave:
+			random.shuffle(review_due)
+			random.shuffle(new_cards)
+		else:
+			review_due.sort(key=lambda c: _parse_iso((srs_map.get(c.id) or {}).get("due_at")) or ref_now)
+
+		queue = review_due + new_cards
+
+	if cross_section:
+		return interleave_sections(queue)
+	return queue
