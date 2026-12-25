@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt "flet[cli]"
+        run: pip install -r requirements.txt "flet[cli]==0.86.5"
 
       - name: Build web app
         run: flet build web --yes --no-rich-output --base-url "/${{ github.event.repository.name }}/" --output dist/web

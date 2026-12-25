@@ -45,7 +45,7 @@ jobs:
             gstreamer1.0-plugins-ugly gstreamer1.0-pulseaudio gstreamer1.0-qt5
 
       - name: Install dependencies
-        run: pip install -r requirements.txt "flet[cli]"
+        run: pip install -r requirements.txt "flet[cli]==0.86.5"
 
       - name: Build desktop app
         run: flet build ${{ matrix.platform }} --yes --no-rich-output --build-number "${{ github.run_number }}" --output dist/${{ matrix.platform }}
