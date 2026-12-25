@@ -3,7 +3,10 @@ from datetime import datetime
 import inspect
 import json
 import logging
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import flet as ft
 
@@ -16,6 +19,8 @@ from components.backup_tools import (
 	create_encrypted_backup,
 	restore_encrypted_backup,
 )
+from components.bluetooth_share import receive_via_bluetooth, send_via_bluetooth
+from components.lan_share import ShareServer, download_share_file
 from components.peer_share import (
 	SHARE_EXT,
 	create_share_file,
@@ -26,7 +31,7 @@ from components.pdf_viewer import (
 	load_best_document,
 	resolve_reviewer_path,
 )
-from components.study_modes import open_pdf_export_dialog
+from components.study_modes import build_course_mixed_view, open_pdf_export_dialog
 from file_handler import (
 	DocumentSection,
 	Flashcard,
@@ -104,6 +109,19 @@ class MaterialItem:
 def _ensure_dirs() -> None:
 	for directory in (ASSETS_DIR, REVIEWERS_DIR, EXPORTS_DIR, QUIZZES_DIR, IMPORTS_DIR):
 		directory.mkdir(parents=True, exist_ok=True)
+
+
+def _open_in_file_manager(path: Path) -> bool:
+	try:
+		if sys.platform.startswith("win"):
+			os.startfile(str(path))
+		elif sys.platform == "darwin":
+			subprocess.Popen(["open", str(path)])
+		else:
+			subprocess.Popen(["xdg-open", str(path)])
+		return True
+	except Exception:
+		return False
 
 
 def _normalize_course(row) -> CourseItem | None:
@@ -929,6 +947,7 @@ def main(page: ft.Page):
 		file_path: str,
 		material_id: int | None = None,
 		initial_mode: str | None = None,
+		initial_section_id: str | None = None,
 	):
 		in_subview[0] = True
 		page.controls.clear()
@@ -938,6 +957,34 @@ def main(page: ft.Page):
 			on_close=return_to_library,
 			material_id=material_id,
 			initial_mode=initial_mode,
+			initial_section_id=initial_section_id,
+		))
+		page.update()
+
+	def open_mixed_source(material_id: int, section_id: str):
+		try:
+			row = database.get_material(int(material_id))
+		except Exception:
+			row = None
+		if not row:
+			show_status("That reviewer is no longer in the library.")
+			return
+		open_reviewer_view(
+			str(row[4] or ""),
+			material_id=int(material_id),
+			initial_mode="study",
+			initial_section_id=section_id,
+		)
+
+	def open_course_mixed_view(course_id: int, course_name: str):
+		in_subview[0] = True
+		page.controls.clear()
+		page.add(build_course_mixed_view(
+			page,
+			int(course_id),
+			course_name,
+			on_close=return_to_library,
+			on_open_section=open_mixed_source,
 		))
 		page.update()
 
@@ -1211,7 +1258,60 @@ def main(page: ft.Page):
 		)
 		copy_cb = ft.Checkbox(label="Copy file into app library (assets/imports/)", value=True)
 		err = ft.Text("", color=t.DANGER, size=12, visible=False)
+		peer_link = t.text_field("Share link from a peer", hint_text="Example: http://192.168.1.20:50000/a1b2c3d4", expand=True)
+		peer_err = ft.Text("", color=t.DANGER, size=12, visible=False)
+		bt_recv_hint = ft.Text("", color=t.MUTED, size=11, visible=False)
 
+		def receive_bluetooth(_=None):
+			try:
+				message = receive_via_bluetooth()
+			except Exception as error:
+				bt_recv_hint.value = str(error)
+				bt_recv_hint.color = t.DANGER
+				bt_recv_hint.visible = True
+				page.update()
+				return
+			bt_recv_hint.value = message
+			bt_recv_hint.color = t.MUTED
+			bt_recv_hint.visible = True
+			show_status("Opened Bluetooth file receive.")
+			page.update()
+		def import_from_peer(_=None):
+			raw = (peer_link.value or "").strip()
+			if not raw:
+				peer_err.value = "Enter the share link from the other learner."
+				peer_err.visible = True
+				page.update()
+				return
+			downloaded: Path | None = None
+			try:
+				downloaded = download_share_file(raw, IMPORTS_DIR)
+				summary = import_share_file(
+					downloaded,
+					reviewers_dir=REVIEWERS_DIR,
+					quizzes_dir=QUIZZES_DIR,
+					imports_dir=IMPORTS_DIR,
+				)
+			except Exception as error:
+				peer_err.value = str(error)
+				peer_err.visible = True
+				page.update()
+				return
+			finally:
+				if downloaded is not None:
+					try:
+						downloaded.unlink(missing_ok=True)
+					except OSError:
+						pass
+			page.pop_dialog()
+			refresh_data()
+			imported_count = len(summary["imported"])
+			skipped_count = len(summary["skipped"])
+			message = f"Imported {imported_count} shared item(s) from peer."
+			if skipped_count:
+				message += f" Skipped {skipped_count} duplicate or invalid item(s)."
+			show_status(message)
+			render_library()
 		async def browse_file_async():
 			try:
 				picked = await file_picker.pick_files(
@@ -1314,9 +1414,24 @@ def main(page: ft.Page):
 					course_dd,
 					copy_cb,
 					err,
+					ft.Divider(color=t.LINE, height=10),
+					ft.Text("Receive from a peer", size=13, weight=ft.FontWeight.W_700, color=t.TEXT),
+					ft.Text(
+						"Start sharing on the other device, then paste its link here. Both devices need the same Wi-Fi or hotspot.",
+						size=11, color=t.MUTED,
+					),
+					ft.Row([
+						peer_link,
+						t.secondary_button("Download & import", ft.Icons.DOWNLOAD, import_from_peer),
+					], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+					peer_err,
+					ft.Row([
+						t.secondary_button("Receive via Bluetooth", ft.Icons.BLUETOOTH_SEARCHING, receive_bluetooth),
+					], spacing=8, wrap=True),
+					bt_recv_hint,
 				], spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
 				width=t.dialog_content_width(page, 480),
-				height=max(200, min(420, int((page.height or 720) * 0.72))),
+				height=max(200, min(520, int((page.height or 720) * 0.72))),
 			),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
@@ -1346,13 +1461,143 @@ def main(page: ft.Page):
 			_show_error_dialog(page, "Share failed", str(error), show_status)
 			return
 		show_status(f"Created share file: {created.name}")
+		share_state: dict = {"server": None, "link": ""}
+		link_text = ft.Text("", color=t.PRIMARY, size=12, selectable=True)
+		link_box = ft.Container(
+			content=link_text,
+			padding=10,
+			bgcolor=t.RAISED,
+			border_radius=10,
+			border=ft.Border.all(1, t.LINE),
+			visible=False,
+		)
+		share_hint = ft.Text("", color=t.MUTED, size=12, visible=False)
+		bt_send_hint = ft.Text("", color=t.MUTED, size=12, visible=False)
+
+		def send_bluetooth(_=None):
+			try:
+				message = send_via_bluetooth(created)
+			except Exception as error:
+				bt_send_hint.value = str(error)
+				bt_send_hint.color = t.DANGER
+				bt_send_hint.visible = True
+				page.update()
+				return
+			bt_send_hint.value = message
+			bt_send_hint.color = t.MUTED
+			bt_send_hint.visible = True
+			show_status("Opened Bluetooth file transfer.")
+			page.update()
+
+		def stop_share_server():
+			server = share_state.get("server")
+			if server is not None:
+				try:
+					server.stop()
+				except Exception:
+					pass
+				share_state["server"] = None
+
+		def start_network_share(_=None):
+			if share_state.get("server") is not None:
+				return
+			try:
+				server = ShareServer(created).start()
+			except Exception as error:
+				share_hint.value = f"Could not start sharing: {error}"
+				share_hint.visible = True
+				page.update()
+				return
+			share_state["server"] = server
+			share_state["link"] = server.link
+			link_text.value = server.link
+			link_box.visible = True
+			share_hint.value = (
+				"Sharing is on while this window stays open. Both devices must use the same Wi-Fi or hotspot. "
+				"If Windows asks, allow Quizzhare on private networks."
+			)
+			share_hint.visible = True
+			start_btn.visible = False
+			stop_btn.visible = True
+			copy_link_btn.visible = True
+			show_status(f"Sharing '{item.title}' on the local network.")
+			page.update()
+
+		def stop_network_share(_=None):
+			stop_share_server()
+			link_box.visible = False
+			share_hint.value = "Sharing stopped."
+			share_hint.visible = True
+			start_btn.visible = True
+			stop_btn.visible = False
+			copy_link_btn.visible = False
+			show_status("Local network sharing stopped.")
+			page.update()
+
+		def copy_link(_=None):
+			link = share_state.get("link") or ""
+			if not link:
+				return
+			try:
+				page.clipboard.set(link)
+				page.update()
+				show_status("Share link copied.")
+			except Exception:
+				show_status("Could not copy the link. Select it and copy it manually.")
+
+		def copy_path(_=None):
+			try:
+				page.clipboard.set(str(created))
+				page.update()
+				show_status("Share file path copied.")
+			except Exception:
+				show_status("Could not copy the path. Select it and copy it manually.")
+
+		def open_folder(_=None):
+			if not _open_in_file_manager(created.parent):
+				show_status(f"Open this folder manually: {created.parent}")
+
+		def close_share_dialog(_=None):
+			stop_share_server()
+			page.pop_dialog()
+			page.update()
+
+		start_btn = t.primary_button("Share on local network", ft.Icons.WIFI_TETHERING, start_network_share)
+		stop_btn = t.ghost_button("Stop sharing", ft.Icons.STOP_CIRCLE_OUTLINED, stop_network_share)
+		stop_btn.visible = False
+		copy_link_btn = t.secondary_button("Copy link", ft.Icons.COPY, copy_link)
+		copy_link_btn.visible = False
+
 		page.show_dialog(t.dialog_shell(
 			"Share file ready",
 			ft.Column([
 				ft.Text("Send this file to another learner. They can open it with Import in Quizzhare.", color=t.TEXT, size=13),
 				ft.Text(str(created), color=t.MUTED, size=12, selectable=True),
-			], spacing=6, tight=True, width=t.dialog_content_width(page, 420)),
-			[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
+				ft.Row([
+					t.secondary_button("Copy path", ft.Icons.COPY, copy_path),
+					t.secondary_button("Open folder", ft.Icons.FOLDER_OPEN, open_folder),
+				], spacing=8, wrap=True),
+				ft.Divider(color=t.LINE, height=10),
+				ft.Text("Send with Bluetooth", size=13, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Text(
+					"Opens the system Bluetooth file transfer. Pick the other device, then choose the share file shown above. Both devices must have Bluetooth on and be paired or visible.",
+					size=12, color=t.MUTED,
+				),
+				ft.Row([
+					t.secondary_button("Send via Bluetooth", ft.Icons.BLUETOOTH, send_bluetooth),
+				], spacing=8, wrap=True),
+				bt_send_hint,
+				ft.Divider(color=t.LINE, height=10),
+				ft.Text("Share with a peer nearby", size=13, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Text(
+					"Start sharing, then give the link to the other learner. They open Import and use Receive from a peer. No internet is needed.",
+					size=12, color=t.MUTED,
+				),
+				ft.Row([start_btn, stop_btn, copy_link_btn], spacing=8, wrap=True),
+				link_box,
+				share_hint,
+			], spacing=8, tight=True, scroll=ft.ScrollMode.AUTO, width=t.dialog_content_width(page, 460)),
+			[t.primary_button("Done", ft.Icons.CHECK, close_share_dialog)],
 		))
 		page.update()
 
@@ -1542,6 +1787,13 @@ def main(page: ft.Page):
 						expand=True,
 					),
 					t.pill(str(counts.get(course.id, 0)), t.PRIMARY if is_sel else t.MUTED),
+					ft.IconButton(
+						ft.Icons.SHUFFLE,
+						icon_size=15,
+						tooltip=f"Mixed Review — {course.name}",
+						icon_color=t.PRIMARY,
+						on_click=lambda _, c=course: ((page.pop_dialog() if in_sheet else None), open_course_mixed_view(c.id, c.name)),
+					),
 				]
 				if can_del:
 					row_controls.append(
@@ -1853,6 +2105,7 @@ def main(page: ft.Page):
 			return
 		cmap = course_name_map()
 		active_title = "All Materials" if selected_course_id[0] is None else cmap.get(selected_course_id[0], "Course")
+		active_course = next((c for c in courses_cache if c.id == selected_course_id[0]), None)
 
 		sidebar_container.visible = not narrow[0]
 		if not narrow[0]:
@@ -1866,12 +2119,22 @@ def main(page: ft.Page):
 			topbar_actions_row.controls = [
 				t.icon_button(ft.Icons.UPLOAD_FILE, "Import file", open_import_dialog, color=t.TEXT),
 				t.icon_button(ft.Icons.QUIZ_OUTLINED, "New quiz", open_new_quiz_dialog, color=t.TEXT),
+				*(
+					[t.icon_button(ft.Icons.SHUFFLE, "Mixed Review", lambda _: open_course_mixed_view(active_course.id, active_course.name), color=t.PRIMARY)]
+					if active_course is not None
+					else []
+				),
 				t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),
 			]
 			topbar_host.controls = [topbar_row, topbar_actions_row]
 		else:
 			topbar_row.controls = [
 				sr_heading(ft.Text(active_title, size=20, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), level=1),
+				*(
+					[t.secondary_button("Mixed Review", ft.Icons.SHUFFLE, lambda _: open_course_mixed_view(active_course.id, active_course.name))]
+					if active_course is not None
+					else []
+				),
 				t.ghost_button("Import", ft.Icons.UPLOAD_FILE, open_import_dialog),
 				t.secondary_button("New Quiz", ft.Icons.QUIZ_OUTLINED, open_new_quiz_dialog),
 				t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),

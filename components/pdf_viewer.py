@@ -14,6 +14,7 @@ from components.study_modes import (
 	CornellController,
 	FeynmanController,
 	FlashcardsController,
+	InterleavedController,
 	PomodoroController,
 	SQ3RController,
 	open_pdf_export_dialog,
@@ -23,6 +24,7 @@ from database import (
 	get_courses,
 	get_material,
 	get_material_progress,
+	get_materials,
 	get_quizzes,
 	update_material_progress,
 )
@@ -53,6 +55,7 @@ _MODE_META = [
 	("cloze", "Cloze Recall", ft.Icons.PSYCHOLOGY_OUTLINED),
 	("cornell", "Cornell Notes", ft.Icons.VIEW_COLUMN_OUTLINED),
 	("cards", "Flashcards", ft.Icons.STYLE_OUTLINED),
+	("mixed", "Mixed Review", ft.Icons.SHUFFLE),
 	("blurt", "Blurting", ft.Icons.RECORD_VOICE_OVER_OUTLINED),
 	("feynman", "Feynman Mode", ft.Icons.SCHOOL_OUTLINED),
 	("sq3r", "SQ3R", ft.Icons.MENU_BOOK_OUTLINED),
@@ -245,6 +248,7 @@ def build_view(
 	on_close=None,
 	material_id: int | None = None,
 	initial_mode: str | None = None,
+	initial_section_id: str | None = None,
 ) -> ft.Control:
 	assets_dir = Path(__file__).parent.parent / "assets"
 	reviewers_dir = assets_dir / "reviewers"
@@ -331,6 +335,13 @@ def build_view(
 	cloze_ctrl = ClozeController()
 	cornell_ctrl = CornellController()
 	cards_ctrl = FlashcardsController(page, material_id)
+	mixed_material_key = material_id if material_id is not None else 0
+	mixed_extra_docs: dict[int, ParsedDocument] = {}
+
+	if initial_section_id:
+		_target_section = next((sec for sec in document.sections if sec.id == initial_section_id), None)
+		if _target_section is not None and document.is_paginated and _target_section.page_number:
+			current_page[0] = max(1, min(int(_target_section.page_number), _max_pages()))
 	blurt_ctrl = BlurtController(page, material_id)
 	feynman_ctrl = FeynmanController(page, material_id)
 	sq3r_ctrl = SQ3RController(
@@ -338,6 +349,25 @@ def build_view(
 		material_id,
 		quizzes_dir=quizzes_dir,
 		course_id_getter=lambda: _current_course_id(),
+	)
+
+	def material_mixed_documents() -> dict[int, ParsedDocument]:
+		docs: dict[int, ParsedDocument] = dict(mixed_extra_docs)
+		docs[mixed_material_key] = document
+		return docs
+
+	def section_has_mix_items(section: DocumentSection) -> bool:
+		return any((entry.quote or "").strip() for entry in section.entries)
+
+	mixed_ctrl = InterleavedController(
+		page,
+		material_mixed_documents,
+		scope_type="material",
+		on_open_section=lambda _mid, sid: jump_to_mixed_source(sid),
+		on_switch_to_cards=lambda: set_view_mode("cards"),
+		on_switch_to_cloze=lambda: set_view_mode("cloze"),
+		on_pull_course=lambda: pull_course_into_mix(),
+		on_change_sections=lambda: open_mix_sections_dialog(),
 	)
 
 	# Preserve & restore page-level handlers cleanly
@@ -683,6 +713,8 @@ def build_view(
 		pending_selection.clear()
 		expanded_partial_ids.clear()
 		content_field_refs.clear()
+		mixed_extra_docs.clear()
+		mixed_ctrl.reset()
 		cards_ctrl.reset()
 		feynman_ctrl.reset()
 		sq3r_ctrl.reset()
@@ -1035,6 +1067,132 @@ def build_view(
 
 	page_note_field.on_change = on_page_note_change
 
+	# ── Mixed review (cross-section interleaving) ──────────────────────────
+	def jump_to_mixed_source(section_id: str):
+		sec = next((item for item in document.sections if item.id == section_id), None)
+		if sec is None:
+			set_status("That section is no longer in this reviewer.")
+			page.update()
+			return
+		view_mode[0] = "study"
+		edit_mode[0] = False
+		if document.is_paginated and sec.page_number:
+			current_page[0] = max(1, min(int(sec.page_number), _max_pages()))
+		persist_progress()
+		render_all()
+		if sec.line_ids:
+			_schedule_scroll(f"line-{sec.line_ids[0]}")
+		set_status(f"Jumped to section: {sec.heading}")
+		page.update()
+
+	def load_course_mate_documents() -> dict[int, ParsedDocument]:
+		if material_id is None:
+			return {}
+		try:
+			row = get_material(material_id)
+			course_id = row[1] if row else None
+			rows = get_materials(int(course_id)) if course_id else []
+		except Exception:
+			return {}
+		docs: dict[int, ParsedDocument] = {}
+		for mrow in rows or []:
+			try:
+				mid = int(mrow[0])
+				mtype = str(mrow[3] or "").strip().lower()
+				file_path = str(mrow[4] or "").strip()
+			except (IndexError, TypeError, ValueError):
+				continue
+			if mid == mixed_material_key or mtype == "quiz" or not file_path:
+				continue
+			path = Path(file_path)
+			reviewer = path.with_suffix(".revx") if path.suffix.lower() == ".pdf" else path
+			target = reviewer if reviewer.exists() else (path if path.exists() else None)
+			if target is None:
+				continue
+			try:
+				doc = parse_document(str(target))
+				doc.sync_annotations()
+			except Exception:
+				continue
+			docs[mid] = doc
+		return docs
+
+	def pull_course_into_mix():
+		try:
+			row = get_material(material_id) if material_id is not None else None
+		except Exception:
+			row = None
+		if not row or not row[1]:
+			set_status("Add this reviewer to a course first, then pull in its course mates.")
+			page.update()
+			return
+		extras = load_course_mate_documents()
+		if not extras:
+			set_status("No other reviewers with study items were found in this course.")
+			page.update()
+			return
+		mixed_extra_docs.update(extras)
+		mixed_ctrl.start_session(force_new=True)
+		set_view_mode("mixed")
+		set_status(f"Pulled in {len(extras)} other reviewer(s) from this course.")
+		page.update()
+
+	def open_mix_sections_dialog(_=None):
+		all_sections = list(document.sections)
+		marked = [sec for sec in all_sections if section_has_mix_items(sec)]
+		candidate_sections = marked if len(marked) >= 2 else all_sections
+		if not candidate_sections:
+			set_status("This reviewer has no sections yet.")
+			page.update()
+			return
+		all_check = ft.Checkbox(label="All sections", value=True)
+		sec_checks = [ft.Checkbox(label=(sec.heading or sec.id)[:60], value=False, disabled=True) for sec in candidate_sections]
+		err = ft.Text("", color=t.DANGER, size=12, visible=False)
+
+		def toggle_all(event):
+			for chk in sec_checks:
+				chk.disabled = bool(event.control.value)
+			page.update()
+
+		all_check.on_change = toggle_all
+
+		def start(_):
+			if all_check.value or len(candidate_sections) < 2:
+				section_filter = None
+			else:
+				chosen = {sec.id for sec, chk in zip(candidate_sections, sec_checks) if chk.value}
+				if len(chosen) < 2:
+					err.value = "Pick at least two sections, or turn on All sections."
+					err.visible = True
+					page.update()
+					return
+				section_filter = {mixed_material_key: chosen}
+			page.pop_dialog()
+			mixed_ctrl.start_session(section_filter=section_filter, force_new=True)
+			set_view_mode("mixed")
+
+		page.show_dialog(t.dialog_shell(
+			"Mix sections",
+			ft.Container(
+				content=ft.Column([
+					ft.Text(
+						"Choose two or more sections, or mix everything. Mixed review hides the source section until you reveal the answer.",
+						color=t.MUTED,
+						size=12,
+						width=t.dialog_content_width(page, 360),
+					),
+					all_check,
+					ft.Column(sec_checks, spacing=2, scroll=ft.ScrollMode.AUTO),
+					err,
+				], spacing=8, tight=True),
+				width=t.dialog_content_width(page, 380),
+			),
+			[
+				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
+				t.primary_button("Start mixed review", ft.Icons.SHUFFLE, start),
+			],
+		))
+
 	# ── Mode / Zoom / Reading controls ─────────────────────────────────────
 	def set_view_mode(mode: str):
 		if mode == "page" and not pdf_available:
@@ -1047,6 +1205,8 @@ def build_view(
 			feynman_ctrl.stop_if_recording()
 		if view_mode[0] == "sq3r" and mode != "sq3r":
 			sq3r_ctrl.stop_if_recording()
+		if mode == "mixed":
+			mixed_ctrl.ensure_started()
 		view_mode[0] = mode
 		if mode != "study":
 			edit_mode[0] = False
@@ -1060,6 +1220,7 @@ def build_view(
 			"cloze": "Cloze active recall: click blanks to reveal and grade yourself.",
 			"cornell": "Cornell 3-zone notes: add cues on the left and summarize at the bottom.",
 			"cards": "Flashcards (FSRS): click card or press Space to flip, then rate 1–4.",
+			"mixed": "Mixed review: items from several sections, with the source hidden until you reveal.",
 			"blurt": "Blurting: write or speak what you recall, then check missing terms from the material.",
 			"feynman": "Feynman mode: explain the section in plain words, then check for jargon and gaps.",
 			"sq3r": "SQ3R: Survey, Question, Read, Recite, Review — then send missed questions to Quiz or Flashcards.",
@@ -1623,7 +1784,7 @@ def build_view(
 				ft.PopupMenuItem(
 					content=f"{'✓ ' if mode_id == cur_id else ''}{label}",
 					icon=icon_name,
-									on_click=lambda _, m=mode_id: set_view_mode(m),
+					on_click=lambda _, m=mode_id: open_mix_sections_dialog() if m == "mixed" else set_view_mode(m),
 			)
 			for mode_id, label, icon_name in available_modes
 		],
@@ -1747,7 +1908,7 @@ def build_view(
 				t.secondary_button("Annotate text", ft.Icons.EDIT_NOTE, lambda _: set_view_mode("study")),
 				pin_btn,
 			])
-		elif view_mode[0] in {"cloze", "cornell", "cards", "blurt", "feynman"}:
+		elif view_mode[0] in {"cloze", "cornell", "cards", "blurt", "feynman", "mixed"}:
 			if view_mode[0] != "cards":
 				items.extend([
 					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
@@ -1761,7 +1922,10 @@ def build_view(
 			))
 			if view_mode[0] in {"cloze", "cornell", "blurt", "feynman"} and document.is_paginated:
 				items.extend(_pagination_controls())
-			items.append(pin_btn)
+			if view_mode[0] == "mixed":
+				items.append(t.secondary_button("Sections…", ft.Icons.CHECKLIST, open_mix_sections_dialog))
+			else:
+				items.append(pin_btn)
 		else:
 			if edit_mode[0]:
 				items.extend([
@@ -2102,6 +2266,16 @@ def build_view(
 				on_status=lambda msg: set_status(msg, update_now=True),
 				content_width=content_width,
 			)
+		elif view_mode[0] == "mixed":
+			workspace_panel.content = content_area
+			content_area.controls = mixed_ctrl.build(
+				paper_cfg,
+				font_size[0],
+				narrow[0],
+				on_refresh=render_content_only,
+				on_status=lambda msg: set_status(msg, update_now=True),
+				content_width=content_width,
+			)
 		elif view_mode[0] == "blurt":
 			workspace_panel.content = content_area
 			active_secs = [sec for _, sec in _active_study_sections()]
@@ -2184,6 +2358,12 @@ def build_view(
 			cards_ctrl.handle_key(
 				event,
 				document,
+				on_refresh=render_content_only,
+				on_status=lambda msg: set_status(msg, update_now=True),
+			)
+		if view_mode[0] == "mixed" and not search_open[0] and not _is_dialog_open():
+			mixed_ctrl.handle_key(
+				event,
 				on_refresh=render_content_only,
 				on_status=lambda msg: set_status(msg, update_now=True),
 			)

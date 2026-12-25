@@ -131,6 +131,18 @@ def initialize_database() -> None:
 				FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
 			)
 		""")
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS interleaved_sessions (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				scope_type TEXT NOT NULL,
+				scope_ids_json TEXT NOT NULL DEFAULT '[]',
+				seed INTEGER NOT NULL DEFAULT 0,
+				queue_json TEXT NOT NULL DEFAULT '[]',
+				cursor INTEGER NOT NULL DEFAULT 0,
+				stats_json TEXT NOT NULL DEFAULT '{}',
+				updated_at TEXT NOT NULL
+			)
+		""")
 
 
 # Alias kept for any script or test still calling init_db()
@@ -856,3 +868,151 @@ def get_analytics_snapshot(days: int = 14) -> dict[str, Any]:
 		"weak_cards": weak_cards[:8],
 		"activity": [activity[ordinal] for ordinal in day_keys],
 	}
+
+
+# ── Interleaved mixed-review sessions ──────────────────────────────────────
+def _normalize_scope_ids(scope_ids: Any) -> list[int]:
+	values: list[int] = []
+	for item in scope_ids or []:
+		try:
+			value = int(item)
+		except (TypeError, ValueError):
+			continue
+		if value not in values:
+			values.append(value)
+	return sorted(values)
+
+
+def create_interleaved_session(
+	scope_type: str,
+	scope_ids: list[int] | tuple[int, ...] | None,
+	seed: int,
+	queue: list[dict[str, Any]],
+) -> int:
+	with _get_connection() as conn:
+		cursor = conn.execute(
+			"""
+			INSERT INTO interleaved_sessions (
+				scope_type, scope_ids_json, seed, queue_json, cursor, stats_json, updated_at
+			)
+			VALUES (?, ?, ?, ?, 0, ?, ?)
+			""",
+			(
+				str(scope_type or "material"),
+				json.dumps(_normalize_scope_ids(scope_ids)),
+				int(seed),
+				json.dumps(list(queue or [])),
+				json.dumps({"sections": {}, "missed": []}),
+				_utc_now_iso(),
+			),
+		)
+		return int(cursor.lastrowid)
+
+
+def _interleaved_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+	stats = _json_load(row["stats_json"], {})
+	sections = stats.get("sections") if isinstance(stats.get("sections"), dict) else {}
+	missed = stats.get("missed") if isinstance(stats.get("missed"), list) else []
+	return {
+		"id": int(row["id"]),
+		"scope_type": str(row["scope_type"] or ""),
+		"scope_ids": _normalize_scope_ids(_json_load(row["scope_ids_json"], [])),
+		"seed": int(row["seed"] or 0),
+		"queue": [item for item in _json_load(row["queue_json"], []) if isinstance(item, dict)],
+		"cursor": max(0, int(row["cursor"] or 0)),
+		"stats": {"sections": sections, "missed": [item for item in missed if isinstance(item, dict)]},
+		"updated_at": str(row["updated_at"] or ""),
+	}
+
+
+def get_interleaved_session(session_id: int) -> dict[str, Any] | None:
+	with _get_connection() as conn:
+		row = conn.execute(
+			"SELECT * FROM interleaved_sessions WHERE id = ?",
+			(int(session_id),),
+		).fetchone()
+	return _interleaved_row_to_dict(row) if row else None
+
+
+def get_latest_interleaved_session(
+	scope_type: str,
+	scope_ids: list[int] | tuple[int, ...] | None,
+) -> dict[str, Any] | None:
+	wanted = _normalize_scope_ids(scope_ids)
+	with _get_connection() as conn:
+		rows = conn.execute(
+			"SELECT * FROM interleaved_sessions WHERE scope_type = ? ORDER BY updated_at DESC, id DESC",
+			(str(scope_type or "material"),),
+		).fetchall()
+	for row in rows:
+		entry = _interleaved_row_to_dict(row)
+		if entry["scope_ids"] == wanted:
+			return entry
+	return None
+
+
+def update_interleaved_session(
+	session_id: int,
+	*,
+	cursor: int | None = None,
+	queue: list[dict[str, Any]] | None = None,
+	stats: dict[str, Any] | None = None,
+) -> bool:
+	updates: list[str] = ["updated_at = ?"]
+	params: list[Any] = [_utc_now_iso()]
+	if cursor is not None:
+		updates.append("cursor = ?")
+		params.append(max(0, int(cursor)))
+	if queue is not None:
+		updates.append("queue_json = ?")
+		params.append(json.dumps(list(queue)))
+	if stats is not None:
+		updates.append("stats_json = ?")
+		params.append(json.dumps(dict(stats)))
+	params.append(int(session_id))
+	with _get_connection() as conn:
+		cursor_obj = conn.execute(
+			f"UPDATE interleaved_sessions SET {', '.join(updates)} WHERE id = ?",
+			params,
+		)
+		return cursor_obj.rowcount > 0
+
+
+def delete_interleaved_session(session_id: int) -> bool:
+	with _get_connection() as conn:
+		cursor_obj = conn.execute(
+			"DELETE FROM interleaved_sessions WHERE id = ?",
+			(int(session_id),),
+		)
+		return cursor_obj.rowcount > 0
+
+
+def get_section_weakness(material_id: int) -> dict[str, float]:
+	"""Return a 0..1 recall score per section (lower is weaker) from local history."""
+	scores: dict[str, list[float]] = {}
+	with _get_connection() as conn:
+		blurt_rows = conn.execute(
+			"""\n			SELECT section_id, matched_count, missing_count\n			FROM blurt_attempts\n			WHERE material_id = ?\n			""",
+			(int(material_id),),
+		).fetchall()
+		sq3r_rows = conn.execute(
+			"SELECT section_id, last_score FROM sq3r_state WHERE material_id = ?",
+			(int(material_id),),
+		).fetchall()
+	for row in blurt_rows:
+		matched = max(0, int(row["matched_count"] or 0))
+		missing = max(0, int(row["missing_count"] or 0))
+		if matched + missing <= 0:
+			continue
+		section_id = str(row["section_id"] or "")
+		scores.setdefault(section_id, []).append(matched / (matched + missing))
+	for row in sq3r_rows:
+		last_score = _json_load(row["last_score"], {})
+		covered = last_score.get("covered") if isinstance(last_score.get("covered"), list) else []
+		missing = last_score.get("missing") if isinstance(last_score.get("missing"), list) else []
+		total = len(covered) + len(missing)
+		if total <= 0:
+			continue
+		section_id = str(row["section_id"] or "")
+		scores.setdefault(section_id, []).append(len(covered) / total)
+	return {section_id: round(sum(values) / len(values), 4) for section_id, values in scores.items() if values}
