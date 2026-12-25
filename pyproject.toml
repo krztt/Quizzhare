@@ -2,3 +2,6 @@
 name = "Quizzhare"
 description = "Offline peer-to-peer reviewer"
 version = "1.0.0"
+
+[tool.flet.flutter.pubspec.dependency_overrides]
+jni = "^1.3.0"

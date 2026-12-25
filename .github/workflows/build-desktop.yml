@@ -20,6 +20,7 @@ jobs:
             platform: linux
           - os: macos-latest
             platform: macos
+            arch: arm64
     runs-on: ${{ matrix.os }}
     env:
       FLET_CLI_NO_RICH_OUTPUT: "1"
@@ -48,7 +49,7 @@ jobs:
         run: pip install -r requirements.txt "flet[cli]==0.86.5"
 
       - name: Build desktop app
-        run: flet build ${{ matrix.platform }} --yes --no-rich-output --build-number "${{ github.run_number }}" --output dist/${{ matrix.platform }}
+        run: flet build ${{ matrix.platform }} --yes --no-rich-output ${{ matrix.arch && format('--arch {0}', matrix.arch) || '' }} --build-number "${{ github.run_number }}" --output dist/${{ matrix.platform }}
 
       - name: Package Linux build
         if: matrix.platform == 'linux'
