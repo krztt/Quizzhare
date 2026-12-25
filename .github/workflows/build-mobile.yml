@@ -1,0 +1,36 @@
+name: Build Mobile App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      FLET_CLI_NO_RICH_OUTPUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt "flet[cli]"
+
+      - name: Build Android APK
+        run: flet build apk --yes --no-rich-output --build-number "${{ github.run_number }}" --output dist/apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: quizzhare-android-apk
+          path: dist/apk/*.apk
+          if-no-files-found: error
