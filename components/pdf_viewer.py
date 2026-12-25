@@ -8,13 +8,13 @@ import flet as ft
 
 import theme as t
 from components.accessibility import sr, sr_heading
+from components.interleaved_session import InterleavedController, load_course_documents
 from components.study_modes import (
 	BlurtController,
 	ClozeController,
 	CornellController,
 	FeynmanController,
 	FlashcardsController,
-	InterleavedController,
 	PomodoroController,
 	SQ3RController,
 	open_pdf_export_dialog,
@@ -259,6 +259,9 @@ def build_view(
 
 	document, loaded_existing, initial_status = load_best_document(file_path, reviewer_path)
 	source_pdf = resolve_source_pdf(file_path, reviewer_path, document)
+	missing_pdf_notice = source_pdf is None and bool(document.source_pdf)
+	if missing_pdf_notice:
+		initial_status = "PDF file not bundled — re-link source PDF."
 	render_ok, render_hint = pdf_render_available()
 	pdf_available = source_pdf is not None and render_ok
 	pdf_page_count = 0
@@ -360,10 +363,9 @@ def build_view(
 		return any((entry.quote or "").strip() for entry in section.entries)
 
 	mixed_ctrl = InterleavedController(
-		page,
 		material_mixed_documents,
 		scope_type="material",
-		on_open_section=lambda _mid, sid: jump_to_mixed_source(sid),
+		on_open_section=lambda mid, sid: jump_to_mixed_source(sid, mid),
 		on_switch_to_cards=lambda: set_view_mode("cards"),
 		on_switch_to_cloze=lambda: set_view_mode("cloze"),
 		on_pull_course=lambda: pull_course_into_mix(),
@@ -1068,7 +1070,11 @@ def build_view(
 	page_note_field.on_change = on_page_note_change
 
 	# ── Mixed review (cross-section interleaving) ──────────────────────────
-	def jump_to_mixed_source(section_id: str):
+	def jump_to_mixed_source(section_id: str, material_id: int | None = None):
+		if material_id is not None and int(material_id) != mixed_material_key:
+			set_status("That item comes from another reviewer. Open that reviewer from the library.")
+			page.update()
+			return
 		sec = next((item for item in document.sections if item.id == section_id), None)
 		if sec is None:
 			set_status("That section is no longer in this reviewer.")
@@ -1091,31 +1097,11 @@ def build_view(
 		try:
 			row = get_material(material_id)
 			course_id = row[1] if row else None
-			rows = get_materials(int(course_id)) if course_id else []
 		except Exception:
 			return {}
-		docs: dict[int, ParsedDocument] = {}
-		for mrow in rows or []:
-			try:
-				mid = int(mrow[0])
-				mtype = str(mrow[3] or "").strip().lower()
-				file_path = str(mrow[4] or "").strip()
-			except (IndexError, TypeError, ValueError):
-				continue
-			if mid == mixed_material_key or mtype == "quiz" or not file_path:
-				continue
-			path = Path(file_path)
-			reviewer = path.with_suffix(".revx") if path.suffix.lower() == ".pdf" else path
-			target = reviewer if reviewer.exists() else (path if path.exists() else None)
-			if target is None:
-				continue
-			try:
-				doc = parse_document(str(target))
-				doc.sync_annotations()
-			except Exception:
-				continue
-			docs[mid] = doc
-		return docs
+		if not course_id:
+			return {}
+		return load_course_documents(int(course_id), exclude_id=mixed_material_key)
 
 	def pull_course_into_mix():
 		try:
@@ -1196,7 +1182,7 @@ def build_view(
 	# ── Mode / Zoom / Reading controls ─────────────────────────────────────
 	def set_view_mode(mode: str):
 		if mode == "page" and not pdf_available:
-			set_status(render_hint if source_pdf else "No backing PDF file is linked to this reviewer.")
+			set_status(render_hint if source_pdf else ("PDF file not bundled — re-link source PDF." if missing_pdf_notice else "No backing PDF file is linked to this reviewer."))
 			page.update()
 			return
 		if view_mode[0] == "blurt" and mode != "blurt":

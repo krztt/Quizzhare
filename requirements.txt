@@ -5,6 +5,9 @@ flet>=0.25.0
 # PDF parsing / reading
 pypdf>=5.0.0
 
+# Encrypted backups (AES-256-GCM)
+cryptography>=42.0.0
+
 # Testing (dev dependency)
 pytest>=8.0.0
 

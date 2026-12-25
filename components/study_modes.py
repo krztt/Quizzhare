@@ -12,13 +12,6 @@ import flet as ft
 import theme as t
 from components import srs_engine
 from components.accessibility import sr, sr_heading
-from components.interleaved import (
-	DEFAULT_NEW_LIMIT,
-	build_interleaved_queue,
-	collect_candidates,
-	group_key,
-)
-from components.interleaved_session import InterleavedController, build_course_mixed_view
 from components.pdf_maker import (
 	PDF_TEMPLATES,
 	PdfExportOptions,
@@ -27,21 +20,16 @@ from components.pdf_maker import (
 )
 from database import (
 	add_material,
-	create_interleaved_session,
 	delete_blurt_attempt,
 	delete_sq3r_state,
 	get_blurt_attempts,
 	get_card_srs_map,
-	get_latest_interleaved_session,
-	get_materials,
-	get_section_weakness,
 	get_sq3r_state,
 	get_study_session_stats,
 	log_blurt_attempt,
 	log_study_session,
 	reset_card_srs,
 	save_sq3r_state,
-	update_interleaved_session,
 	upsert_card_srs,
 )
 from file_handler import (
@@ -51,7 +39,6 @@ from file_handler import (
 	POMODORO_PRESETS,
 	ParsedDocument,
 	new_id,
-	parse_document,
 	sanitize_filename,
 	save_quiz,
 	unique_file_path,

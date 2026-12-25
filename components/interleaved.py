@@ -4,7 +4,7 @@ Candidates and queue entries are references only:
 {"material_id", "section_id", "item_type", "item_id"}.
 Text is looked up live from the documents at render time.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 import random
 from typing import Any
 
@@ -39,20 +39,16 @@ def _due_timestamp(record: dict[str, Any] | None) -> float:
 	except ValueError:
 		return 0.0
 	if parsed.tzinfo is None:
-		parsed = parsed.replace(tzinfo=srs_engine.timezone.utc)
+		parsed = parsed.replace(tzinfo=timezone.utc)
 	return parsed.timestamp()
 
 
-def _entry_inline_text(section, entry) -> str:
+def entry_line(section, entry) -> str:
 	id_to_text = dict(zip(section.line_ids, section.content))
-	line = id_to_text.get(entry.line_id, "")
-	return line
+	return id_to_text.get(entry.line_id, "")
 
 
-def _entry_is_cloze(section, entry) -> bool:
-	if entry.is_full_line:
-		return True
-	line = _entry_inline_text(section, entry)
+def entry_has_blank(entry, line: str) -> bool:
 	if entry.start is None or entry.end is None:
 		return False
 	return 0 <= entry.start < entry.end <= len(line)
@@ -120,11 +116,11 @@ def collect_candidates(
 			except Exception:
 				pass
 			for entry in section.entries:
-				line = _entry_inline_text(section, entry)
+				line = entry_line(section, entry)
 				quote = (entry.quote or line).strip()
 				if not quote:
 					continue
-				item_type = "cloze" if _entry_is_cloze(section, entry) else "flashcard"
+				item_type = "cloze" if entry.is_full_line or entry_has_blank(entry, line) else "flashcard"
 				add(material_id, section.id, item_type, card_srs_id_for_entry(entry.id))
 	return candidates
 

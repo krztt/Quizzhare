@@ -275,11 +275,13 @@ def empty_state(icon, title, hint, action=None):
 def dialog_shell(title, content, actions):
     return ft.AlertDialog(
         modal=True,
+        scrollable=True,
         bgcolor=PANEL,
         shape=ft.RoundedRectangleBorder(radius=18),
         title=ft.Text(title, weight=ft.FontWeight.W_700, color=TEXT),
         content=content,
         actions=actions,
+        inset_padding=ft.Padding.symmetric(horizontal=24, vertical=16),
         actions_padding=ft.Padding.all(16),
     )
 

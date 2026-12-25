@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+import asyncio
 import inspect
 import json
 import logging
@@ -14,10 +15,14 @@ import database
 import theme as t
 from components.accessibility import sr, sr_heading
 from components.analytics_view import build_view as build_analytics_view
-from components.backup_tools import (
+from components.backup import (
 	BACKUP_EXT,
-	create_encrypted_backup,
-	restore_encrypted_backup,
+	MIN_PASSPHRASE_LENGTH,
+	create_backup,
+	estimate_backup,
+	format_bytes,
+	preview_backup,
+	restore_backup,
 )
 from components.bluetooth_share import receive_via_bluetooth, send_via_bluetooth
 from components.lan_share import ShareServer, download_share_file
@@ -31,7 +36,8 @@ from components.pdf_viewer import (
 	load_best_document,
 	resolve_reviewer_path,
 )
-from components.study_modes import build_course_mixed_view, open_pdf_export_dialog
+from components.interleaved_session import build_course_mixed_view
+from components.study_modes import open_pdf_export_dialog
 from file_handler import (
 	DocumentSection,
 	Flashcard,
@@ -1608,129 +1614,313 @@ def main(page: ft.Page):
 		page.update()
 
 	def open_backup_dialog(_=None):
-		pw_field = t.text_field("Backup password (at least 4 characters)", password=True, can_reveal_password=True)
-		pw_confirm = t.text_field("Repeat password", password=True, can_reveal_password=True)
-		inc_reviewers = ft.Checkbox(label="Include reviewers and quizzes files", value=True)
-		inc_exports = ft.Checkbox(label="Include exported PDFs and share files", value=False)
+		inc_pdfs = ft.Checkbox(label="Include source PDFs (larger backup)", value=False)
+		size_label = ft.Text("Estimated size: ...", size=12, color=t.MUTED)
+		pw_field = t.text_field(f"Backup passphrase (at least {MIN_PASSPHRASE_LENGTH} characters)", password=True, can_reveal_password=True, expand=True)
+		pw_confirm = t.text_field("Repeat passphrase", password=True, can_reveal_password=True, expand=True)
+		strength_label = ft.Text("", size=11, color=t.MUTED)
+		offline_warning = ft.Text(
+			"Offline backup: all data stays on this computer. A forgotten passphrase cannot be recovered.",
+			size=11, color=t.WARN,
+		)
 		create_err = ft.Text("", color=t.DANGER, size=12, visible=False)
-		restore_path = t.text_field("Backup file path (.qzb)", hint_text=f"Example: {EXPORTS_DIR.name}/backup_{BACKUP_EXT}")
-		restore_pw = t.text_field("Backup password", password=True, can_reveal_password=True)
+		restore_path = t.text_field(
+			"Backup file (.qzb)",
+			hint_text=f"Choose a file or paste a path from {EXPORTS_DIR.name}/",
+			expand=True,
+		)
+		restore_pw = t.text_field("Backup passphrase", password=True, can_reveal_password=True)
 		restore_err = ft.Text("", color=t.DANGER, size=12, visible=False)
+		busy_row = ft.Row([
+			ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
+			ft.Text("", size=12, color=t.MUTED, expand=True),
+		], spacing=8, visible=False, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+		busy_label = busy_row.controls[1]
 
-		def do_create(_=None):
+		def set_busy(active: bool, message: str = ""):
+			busy_label.value = message if active else ""
+			busy_row.visible = active
+			for button in (create_btn, browse_btn, preview_btn, close_btn):
+				button.disabled = active
+			try:
+				page.update()
+			except Exception:
+				pass
+
+		def update_estimate(_=None):
+			try:
+				info = estimate_backup(include_pdfs=bool(inc_pdfs.value))
+				size_label.value = (
+					f"Estimated size: {format_bytes(info['uncompressed_bytes'])}"
+					f" · {info['file_count']} file(s)"
+					+ (f" · {info['pdf_count']} source PDF(s)" if info["pdf_count"] else "")
+				)
+			except Exception as error:
+				size_label.value = f"Estimated size unavailable: {error}"
+			try:
+				page.update()
+			except Exception:
+				pass
+
+		inc_pdfs.on_change = update_estimate
+
+		def update_strength(_=None):
+			value = pw_field.value or ""
+			if not value:
+				strength_label.value = ""
+				strength_label.color = t.MUTED
+			elif len(value) < MIN_PASSPHRASE_LENGTH:
+				strength_label.value = f"Weak — use at least {MIN_PASSPHRASE_LENGTH} characters."
+				strength_label.color = t.DANGER
+			elif len(value) < 12:
+				strength_label.value = "Fair — add more characters or use a few words."
+				strength_label.color = t.WARN
+			else:
+				strength_label.value = "Strong passphrase."
+				strength_label.color = t.SUCCESS
+			try:
+				page.update()
+			except Exception:
+				pass
+
+		pw_field.on_change = update_strength
+
+		async def do_create(_=None):
 			pw = pw_field.value or ""
-			if len(pw) < 4:
-				create_err.value = "Use a password with at least 4 characters."
+			if len(pw) < MIN_PASSPHRASE_LENGTH:
+				create_err.value = f"Use a passphrase with at least {MIN_PASSPHRASE_LENGTH} characters."
 				create_err.visible = True
 				page.update()
 				return
 			if pw != (pw_confirm.value or ""):
-				create_err.value = "The passwords do not match."
+				create_err.value = "The passphrases do not match."
 				create_err.visible = True
 				page.update()
 				return
 			stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
 			out = unique_file_path(EXPORTS_DIR, f"quizzhare_backup_{stamp}", BACKUP_EXT, fallback="quizzhare_backup")
+			set_busy(True, "Creating encrypted backup...")
+			await asyncio.sleep(0)
 			try:
-				created = create_encrypted_backup(
-					out,
-					pw,
-					include_reviewers=bool(inc_reviewers.value),
-					include_exports=bool(inc_exports.value),
-				)
+				created = await asyncio.to_thread(create_backup, out, pw, include_pdfs=bool(inc_pdfs.value))
 			except Exception as error:
+				set_busy(False)
 				create_err.value = f"Backup failed: {error}"
 				create_err.visible = True
 				page.update()
 				return
+			set_busy(False)
 			page.pop_dialog()
 			show_status(f"Created encrypted backup: {created.name}")
 			page.show_dialog(t.dialog_shell(
 				"Encrypted backup created",
 				ft.Column([
-					ft.Text("Keep the password safe. It cannot be recovered.", color=t.MUTED, size=12),
+					ft.Text("Keep the passphrase safe. It cannot be recovered.", color=t.MUTED, size=12),
 					ft.Text(str(created), color=t.TEXT, size=12, selectable=True),
 				], spacing=6, tight=True, width=t.dialog_content_width(page, 420)),
 				[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
 			))
 			page.update()
 
-		def do_restore(_=None):
-			raw = (restore_path.value or "").strip().strip('"')
-			pw = restore_pw.value or ""
-			if not raw:
-				restore_err.value = "Enter the backup file path."
+		async def browse_backup_async():
+			try:
+				picked = await file_picker.pick_files(
+					allow_multiple=False,
+					file_type=ft.FilePickerFileType.CUSTOM,
+					allowed_extensions=[BACKUP_EXT.lstrip(".")],
+				)
+			except Exception as error:
+				restore_err.value = f"File picker unavailable ({error}). Paste the path manually."
 				restore_err.visible = True
 				page.update()
 				return
-			if not pw:
-				restore_err.value = "Enter the backup password."
-				restore_err.visible = True
+			if picked:
+				chosen_path = getattr(picked[0], "path", None)
+				if not chosen_path:
+					restore_err.value = "Selected file has no local path. Copy it locally and choose it again."
+					restore_err.visible = True
+					page.update()
+					return
+				restore_path.value = str(chosen_path)
+				restore_err.visible = False
 				page.update()
-				return
 
-			def confirm_restore(_):
-				page.pop_dialog()
+		def show_restore_preview(raw: str, pw: str, info: dict):
+			manifest = info["manifest"]
+			backup_counts = info["backup_counts"]
+			current_counts = info["current_counts"]
+			labels = [
+				("courses", "Courses"),
+				("materials", "Materials"),
+				("quizzes", "Quizzes"),
+				("interleaved_sessions", "Mixed sessions"),
+			]
+			rows = [
+				ft.Row([
+					ft.Text(label, size=12, color=t.TEXT, expand=True),
+					ft.Text(f"{current_counts.get(key, 0)} → {backup_counts.get(key, 0)}", size=12, color=t.MUTED),
+				], spacing=8)
+				for key, label in labels
+			]
+			pdf_status = "Included" if info["includes_pdfs"] else "Not included"
+			content = ft.Column([
+				ft.Text(f"Created: {info['created_at']}", size=12, color=t.MUTED),
+				ft.Text(
+					f"Backup format v{manifest['format_version']} · App {manifest.get('app_version', '?')} · "
+					f"DB schema v{manifest['db_schema_version']}",
+					size=12, color=t.MUTED,
+				),
+				ft.Text(
+					f"Files in backup: {info['file_count']} · Source PDFs: {pdf_status}",
+					size=12, color=t.MUTED,
+				),
+				ft.Divider(color=t.LINE, height=10),
+				ft.Text("Current → Backup", size=12, weight=ft.FontWeight.W_700, color=t.TEXT),
+				*rows,
+				ft.Divider(color=t.LINE, height=10),
+				ft.Text(
+					"Restoring replaces all current study data and library files with this backup. A temporary safety copy is made first.",
+					size=12, color=t.WARN,
+				),
+			], spacing=6, tight=True, width=t.dialog_content_width(page, 420))
+
+			preview_busy_row = ft.Row([
+				ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
+				ft.Text("", size=12, color=t.MUTED, expand=True),
+			], spacing=8, visible=False, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+			preview_busy_label = preview_busy_row.controls[1]
+			content.controls.append(preview_busy_row)
+
+			async def confirm_replace(_=None):
+				preview_busy_label.value = "Restoring backup and checking data..."
+				preview_busy_row.visible = True
+				cancel_btn.disabled = True
+				confirm_btn.disabled = True
+				page.update()
+				await asyncio.sleep(0)
 				try:
-					summary = restore_encrypted_backup(raw, pw)
+					summary = await asyncio.to_thread(restore_backup, raw, pw)
 				except Exception as error:
+					preview_busy_row.visible = False
+					preview_busy_label.value = ""
+					cancel_btn.disabled = False
+					confirm_btn.disabled = False
+					page.update()
 					_show_error_dialog(page, "Restore failed", str(error), show_status)
 					return
+				page.pop_dialog()
 				try:
-					database.init_db()
+					page.pop_dialog()
 				except Exception:
 					pass
-				refresh_data()
-				if not in_subview[0]:
+				if in_subview[0]:
+					return_to_library()
+				else:
+					refresh_data()
 					render_library()
 				show_status(f"Restored backup. {summary.get('restored_files', 0)} file(s) restored.")
+				notes: list[ft.Control] = [
+					ft.Text(
+						f"Restored {summary['manifest']['counts'].get('materials', 0)} material(s), "
+						f"{summary['manifest']['counts'].get('courses', 0)} course(s), "
+						f"{summary.get('restored_files', 0)} file(s).",
+						color=t.MUTED, size=13, width=t.dialog_content_width(page, 420),
+					),
+				]
+				missing = summary.get("missing_pdfs") or []
+				if missing:
+					sample = ", ".join(missing[:3]) + ("..." if len(missing) > 3 else "")
+					notes.append(ft.Text(
+						f"PDF file not bundled — re-link source PDF for {len(missing)} item(s): {sample}",
+						color=t.WARN, size=12, width=t.dialog_content_width(page, 420),
+					))
 				page.show_dialog(t.dialog_shell(
 					"Backup restored",
-					ft.Text(
-						f"Study progress was restored. Files restored: {summary.get('restored_files', 0)}.",
-						color=t.MUTED, size=13, width=t.dialog_content_width(page, 400),
-					),
+					ft.Column(notes, spacing=6, tight=True),
 					[t.primary_button("Done", ft.Icons.CHECK, lambda _: page.pop_dialog())],
 				))
 				page.update()
 
+			cancel_btn = t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog())
+			confirm_btn = t.danger_button("Replace local data", ft.Icons.RESTORE, confirm_replace)
 			page.show_dialog(t.dialog_shell(
-				"Restore backup?",
-				ft.Text(
-					"This replaces your current study progress with the backup. A safety copy of the current database is saved as local_reviewer.db.before-restore.bak.",
-					color=t.MUTED, width=t.dialog_content_width(page, 380),
-				),
-				[
-					t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
-					t.danger_button("Restore", ft.Icons.RESTORE, confirm_restore),
-				],
+				"Backup preview",
+				content,
+				[cancel_btn, confirm_btn],
 			))
 			page.update()
 
+		async def do_preview(_=None):
+			raw = (restore_path.value or "").strip().strip('"')
+			pw = restore_pw.value or ""
+			if not raw:
+				restore_err.value = "Choose or paste a backup file path."
+				restore_err.visible = True
+				page.update()
+				return
+			if not pw:
+				restore_err.value = "Enter the backup passphrase."
+				restore_err.visible = True
+				page.update()
+				return
+			set_busy(True, "Checking backup and passphrase...")
+			await asyncio.sleep(0)
+			try:
+				info = await asyncio.to_thread(preview_backup, raw, pw)
+			except Exception as error:
+				set_busy(False)
+				restore_err.value = str(error)
+				restore_err.visible = True
+				page.update()
+				return
+			set_busy(False)
+			restore_err.visible = False
+			show_restore_preview(raw, pw, info)
+
+		create_btn = t.primary_button("Create backup", ft.Icons.LOCK_OUTLINE, do_create)
+		browse_btn = t.secondary_button("Browse...", ft.Icons.FILE_OPEN, browse_backup_async)
+		preview_btn = t.secondary_button("Preview backup", ft.Icons.SEARCH, do_preview)
+		close_btn = t.ghost_button("Close", on_click=lambda _: page.pop_dialog())
+		restore_browse_row = ft.Row([
+			restore_path,
+			browse_btn,
+		], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
 		page.show_dialog(t.dialog_shell(
 			"Backup & Restore",
-			ft.Container(
+			ft.Column([
+				busy_row,
+				ft.Container(
 				content=ft.Column([
 					ft.Text("Create encrypted backup", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
-					ft.Text("Protect study progress and files with a password. All data stays on your computer.", size=12, color=t.MUTED),
-					pw_field,
-					pw_confirm,
-					inc_reviewers,
-					inc_exports,
+					ft.Text(
+						"Includes a consistent database snapshot, reviewer files, quizzes, imports, and legacy exports.",
+						size=12, color=t.MUTED,
+					),
+					inc_pdfs,
+					size_label,
+					ft.Row([pw_field, pw_confirm], spacing=8),
+					strength_label,
+					offline_warning,
 					create_err,
-					ft.Row([t.primary_button("Create encrypted backup", ft.Icons.LOCK_OUTLINE, do_create)], alignment=ft.MainAxisAlignment.END),
+					ft.Row([create_btn], alignment=ft.MainAxisAlignment.END),
 					ft.Divider(color=t.LINE, height=14),
 					ft.Text("Restore from backup", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
-					restore_path,
+					ft.Text(
+						"Restore is Full Replace. Preview the backup before replacing local data.",
+						size=12, color=t.MUTED,
+					),
+					restore_browse_row,
 					restore_pw,
 					restore_err,
-					ft.Row([t.danger_button("Restore backup", ft.Icons.RESTORE, do_restore)], alignment=ft.MainAxisAlignment.END),
-				], spacing=8, tight=True, scroll=ft.ScrollMode.AUTO),
-				width=t.dialog_content_width(page, 460),
-				height=min(480, max(220, int((page.height or 720) * 0.72))),
+					ft.Row([preview_btn], alignment=ft.MainAxisAlignment.END),
+				], spacing=6, tight=True),
+				width=t.dialog_content_width(page, 480),
 			),
-			[t.ghost_button("Close", on_click=lambda _: page.pop_dialog())],
+			], spacing=8, tight=True, width=t.dialog_content_width(page, 480)),
+			[close_btn],
 		))
+		update_estimate()
 		page.update()
 
 	# ── Sidebar / Mobile Navigation Drawer ─────────────────────────────────
@@ -2117,6 +2307,7 @@ def main(page: ft.Page):
 				sr_heading(ft.Text(active_title, size=18, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), level=1),
 			]
 			topbar_actions_row.controls = [
+				t.icon_button(ft.Icons.BACKUP_OUTLINED, "Backup and restore", open_backup_dialog, color=t.TEXT),
 				t.icon_button(ft.Icons.UPLOAD_FILE, "Import file", open_import_dialog, color=t.TEXT),
 				t.icon_button(ft.Icons.QUIZ_OUTLINED, "New quiz", open_new_quiz_dialog, color=t.TEXT),
 				*(
@@ -2135,6 +2326,7 @@ def main(page: ft.Page):
 					if active_course is not None
 					else []
 				),
+				t.ghost_button("Backup", ft.Icons.BACKUP_OUTLINED, open_backup_dialog),
 				t.ghost_button("Import", ft.Icons.UPLOAD_FILE, open_import_dialog),
 				t.secondary_button("New Quiz", ft.Icons.QUIZ_OUTLINED, open_new_quiz_dialog),
 				t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),

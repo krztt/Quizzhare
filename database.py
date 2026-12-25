@@ -6,6 +6,7 @@ import sqlite3
 from typing import Any
 
 DB_PATH = Path(__file__).parent / "local_reviewer.db"
+SCHEMA_VERSION = 1
 _UNSET: Any = object()
 
 
@@ -143,6 +144,7 @@ def initialize_database() -> None:
 				updated_at TEXT NOT NULL
 			)
 		""")
+		conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 # Alias kept for any script or test still calling init_db()
@@ -955,7 +957,6 @@ def update_interleaved_session(
 	session_id: int,
 	*,
 	cursor: int | None = None,
-	queue: list[dict[str, Any]] | None = None,
 	stats: dict[str, Any] | None = None,
 ) -> bool:
 	updates: list[str] = ["updated_at = ?"]
@@ -963,9 +964,6 @@ def update_interleaved_session(
 	if cursor is not None:
 		updates.append("cursor = ?")
 		params.append(max(0, int(cursor)))
-	if queue is not None:
-		updates.append("queue_json = ?")
-		params.append(json.dumps(list(queue)))
 	if stats is not None:
 		updates.append("stats_json = ?")
 		params.append(json.dumps(dict(stats)))
@@ -992,7 +990,11 @@ def get_section_weakness(material_id: int) -> dict[str, float]:
 	scores: dict[str, list[float]] = {}
 	with _get_connection() as conn:
 		blurt_rows = conn.execute(
-			"""\n			SELECT section_id, matched_count, missing_count\n			FROM blurt_attempts\n			WHERE material_id = ?\n			""",
+			"""
+			SELECT section_id, matched_count, missing_count
+			FROM blurt_attempts
+			WHERE material_id = ?
+			""",
 			(int(material_id),),
 		).fetchall()
 		sq3r_rows = conn.execute(

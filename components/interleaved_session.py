@@ -11,6 +11,8 @@ from components.interleaved import (
 	DEFAULT_NEW_LIMIT,
 	build_interleaved_queue,
 	collect_candidates,
+	entry_has_blank,
+	entry_line,
 	group_key,
 )
 from database import (
@@ -34,12 +36,15 @@ _RATING_PILL_COLORS = {
 }
 
 
+def _empty_stats() -> dict:
+	return {"sections": {}, "missed": []}
+
+
 class InterleavedController:
 	"""Run a mixed review over several sections or several reviewers."""
 
 	def __init__(
 		self,
-		page: ft.Page,
 		documents_provider,
 		scope_type: str = "material",
 		scope_ids: list[int] | None = None,
@@ -50,7 +55,6 @@ class InterleavedController:
 		on_pull_course=None,
 		on_change_sections=None,
 	):
-		self.page = page
 		self.documents_provider = documents_provider
 		self.scope_type = scope_type
 		self.scope_ids = [int(item) for item in (scope_ids or [])]
@@ -66,7 +70,7 @@ class InterleavedController:
 		self.cursor = 0
 		self.session_id: int | None = None
 		self.seed = 0
-		self.stats: dict = {"sections": {}, "missed": []}
+		self.stats: dict = _empty_stats()
 		self.session_ratings = {key: 0 for key in _RATING_ORDER}
 		self._srs_maps: dict[int, dict[str, dict]] = {}
 		self._last_section_filter: dict[int, set[str]] | None = None
@@ -82,7 +86,7 @@ class InterleavedController:
 		self.cursor = 0
 		self.session_id = None
 		self.seed = 0
-		self.stats = {"sections": {}, "missed": []}
+		self.stats = _empty_stats()
 		self.revealed = False
 		self.session_ratings = {key: 0 for key in _RATING_ORDER}
 
@@ -121,8 +125,19 @@ class InterleavedController:
 		except Exception:
 			return None
 
-	def _persist(self, *, cursor: bool = False):
-		if self.session_id is None or not cursor:
+	def _load_weakness(self, docs: dict[int, object]) -> dict[int, dict[str, float]]:
+		weakness: dict[int, dict[str, float]] = {}
+		for mid in docs:
+			if mid <= 0:
+				continue
+			try:
+				weakness[mid] = get_section_weakness(mid)
+			except Exception:
+				weakness[mid] = {}
+		return weakness
+
+	def _persist(self):
+		if self.session_id is None:
 			return
 		try:
 			update_interleaved_session(
@@ -139,43 +154,30 @@ class InterleavedController:
 		section_filter: dict[int, set[str]] | None = None,
 		force_new: bool = False,
 		queue: list[dict] | None = None,
-		now=None,
 	) -> None:
 		docs = self._documents()
 		scope_ids = self._scope_key(docs)
 		self._srs_maps = self._load_srs_maps(docs)
 		self.revealed = False
 		self._current = None
+		if queue is None and not force_new and self._resume_latest(scope_ids):
+			self._started = True
+			return
+		self.seed = random.randrange(1, 1_000_000)
 		if queue is not None:
-			self.seed = random.randrange(1, 1_000_000)
 			self.queue = [dict(ref) for ref in queue]
-			self.cursor = 0
-			self.stats = {"sections": {}, "missed": []}
-			self.session_id = self._persist_new(scope_ids)
-		elif not force_new and self._resume_latest(scope_ids):
-			pass
 		else:
 			self._last_section_filter = section_filter
-			weakness: dict[int, dict[str, float]] = {}
-			for mid in docs:
-				if mid <= 0:
-					continue
-				try:
-					weakness[mid] = get_section_weakness(mid)
-				except Exception:
-					weakness[mid] = {}
 			candidates = collect_candidates(
 				docs,
 				self._srs_maps,
-				weakness,
+				self._load_weakness(docs),
 				section_filter=section_filter,
-				now=now,
 			)
-			self.seed = random.randrange(1, 1_000_000)
 			self.queue = build_interleaved_queue(candidates, seed=self.seed, new_limit=DEFAULT_NEW_LIMIT)
-			self.cursor = 0
-			self.stats = {"sections": {}, "missed": []}
-			self.session_id = self._persist_new(scope_ids)
+		self.cursor = 0
+		self.stats = _empty_stats()
+		self.session_id = self._persist_new(scope_ids)
 		self._started = True
 
 	def _resume_latest(self, scope_ids: list[int]) -> bool:
@@ -267,22 +269,16 @@ class InterleavedController:
 			for entry in sec.entries:
 				if entry.id != entry_id:
 					continue
-				id_to_text = dict(zip(sec.line_ids, sec.content))
-				line = id_to_text.get(entry.line_id, "")
+				line = entry_line(sec, entry)
 				quote = (entry.quote or line).strip()
 				if not quote:
 					return None
 				note = (entry.note or "").strip()
-				has_blank = bool(
-					entry.start is not None
-					and entry.end is not None
-					and 0 <= entry.start < entry.end <= len(line)
-				)
 				if item_type == "cloze" and entry.is_full_line:
 					front = "Recall this key line from memory."
 					back = line.strip() or quote
 					detail = ""
-				elif item_type == "cloze" and has_blank:
+				elif item_type == "cloze" and entry_has_blank(entry, line):
 					front = f"{line[:entry.start]}_____ {line[entry.end:]}".strip()
 					back = line[entry.start:entry.end].strip() or quote
 					detail = line.strip() if line.strip() != back else ""
@@ -315,7 +311,7 @@ class InterleavedController:
 			self.cursor += 1
 			skipped += 1
 		if skipped:
-			self._persist(cursor=True)
+			self._persist()
 		return None
 
 	# ── Rating ───────────────────────────────────────────────────────────
@@ -327,7 +323,7 @@ class InterleavedController:
 			self.cursor += 1
 			self.revealed = False
 			self._current = None
-			self._persist(cursor=True)
+			self._persist()
 			if on_refresh:
 				on_refresh()
 			return
@@ -374,7 +370,7 @@ class InterleavedController:
 		self.cursor += 1
 		self.revealed = False
 		self._current = None
-		self._persist(cursor=True)
+		self._persist()
 		if on_status:
 			label = srs_engine.RATING_LABELS.get(rating_key, rating_key)
 			on_status(f"Rated {label} — next review in {updated['interval_label']}.")
@@ -550,7 +546,7 @@ class InterleavedController:
 			ft.Text(f"{self.cursor + 1} / {total}", size=12, color=paper_cfg["muted"], weight=ft.FontWeight.W_600),
 		]
 		face_children: list[ft.Control] = [
-			ft.Row(meta, spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			ft.Row(meta, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			ft.Divider(color=paper_cfg["border"], height=12),
 		]
 		if self.revealed:
@@ -672,7 +668,7 @@ class InterleavedController:
 	def _breakdown_card(self, card_width: int, on_refresh, on_status) -> ft.Container:
 		stats_sections = (self.stats or {}).get("sections") or {}
 		rows: list[dict] = []
-		for key, entry in stats_sections.items():
+		for entry in stats_sections.values():
 			try:
 				mid = int(entry.get("material_id"))
 			except (TypeError, ValueError):
@@ -712,7 +708,7 @@ class InterleavedController:
 					*flags,
 					t.pill(f"{round(row['accuracy'] * 100)}%", t.SUCCESS if row["accuracy"] >= 0.7 else t.WARN),
 					ft.Text(f"{row['hits']} hit · {row['misses']} miss", size=11, color=t.MUTED),
-				], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True),
+				], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				padding=10,
 				border_radius=10,
 				bgcolor=t.RAISED,
@@ -760,7 +756,7 @@ class InterleavedController:
 
 
 # ── Course-wide Mixed Review view ───────────────────────────────────────────
-def _load_course_documents(course_id: int) -> dict[int, ParsedDocument]:
+def load_course_documents(course_id: int, exclude_id: int | None = None) -> dict[int, ParsedDocument]:
 	docs: dict[int, ParsedDocument] = {}
 	try:
 		rows = get_materials(int(course_id)) or []
@@ -773,7 +769,7 @@ def _load_course_documents(course_id: int) -> dict[int, ParsedDocument]:
 			file_path = str(row[4] or "").strip()
 		except (IndexError, TypeError, ValueError):
 			continue
-		if material_type == "quiz" or not file_path:
+		if material_type == "quiz" or not file_path or material_id == exclude_id:
 			continue
 		path = Path(file_path)
 		reviewer = path.with_suffix(".revx") if path.suffix.lower() == ".pdf" else path
@@ -796,7 +792,7 @@ def build_course_mixed_view(
 	on_close=None,
 	on_open_section=None,
 ) -> ft.Control:
-	docs = _load_course_documents(int(course_id))
+	docs = load_course_documents(int(course_id))
 	narrow = [(page.width or 1000) < 760]
 	paper_theme_key = ["paper"]
 	font_size = [15]
@@ -808,7 +804,6 @@ def build_course_mixed_view(
 		horizontal_alignment=ft.CrossAxisAlignment.CENTER,
 	)
 	controller = InterleavedController(
-		page,
 		lambda: docs,
 		scope_type="course",
 		scope_ids=[int(course_id)],
@@ -841,7 +836,7 @@ def build_course_mixed_view(
 			ft.Icon(ft.Icons.SHUFFLE, size=18, color=t.PRIMARY),
 			sr_heading(ft.Text(f"Mixed Review — {course_name}", size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True), level=1),
 			t.ghost_button(t.PAPER_THEMES[paper_theme_key[0]]["label"], ft.Icons.PALETTE_OUTLINED, cycle_paper),
-		], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True),
+		], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 		padding=ft.Padding.symmetric(horizontal=12, vertical=8),
 		bgcolor=t.PANEL,
 		border_radius=12,

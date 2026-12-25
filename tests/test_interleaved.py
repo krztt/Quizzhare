@@ -152,18 +152,14 @@ def test_collect_candidates_marks_tiers_and_cloze_items():
     assert by_id[partial_key]["item_type"] == "cloze"
     assert by_id[full_key]["item_type"] == "cloze"
     # Future, non-lapsed, strong-section cards are left out of the mixed queue.
-    assert collect_candidates(
-        {1: doc},
-        {1: {"c1": {"mastery": "Mastered", "due_at": "2099-01-01T00:00:00+00:00", "lapses": 0}}},
-        now=datetime(2026, 1, 1, tzinfo=timezone.utc),
-    )
-    assert "c1" not in {
+    future_ids = {
         cand["item_id"] for cand in collect_candidates(
             {1: doc},
             {1: {"c1": {"mastery": "Mastered", "due_at": "2099-01-01T00:00:00+00:00", "lapses": 0}}},
             now=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
     }
+    assert "c1" not in future_ids
 
 
 # ── Database sessions and weakness ──────────────────────────────────────────
@@ -218,7 +214,7 @@ def _ensure_materials(count: int) -> list[int]:
 def test_controller_hides_source_rates_into_fsrs_and_resumes(temp_db):
     _ensure_materials(1)
     docs = {1: _doc_two_sections()}
-    controller = InterleavedController(DummyPage(), lambda: docs, scope_type="material")
+    controller = InterleavedController(lambda: docs, scope_type="material")
     controller.start_session()
     assert controller.queue
     assert controller.session_id is not None
@@ -254,7 +250,7 @@ def test_controller_hides_source_rates_into_fsrs_and_resumes(temp_db):
     assert saved["stats"]["missed"][0]["item_id"] == first_id
     assert sum(entry["misses"] for entry in saved["stats"]["sections"].values()) == 1
 
-    resumed = InterleavedController(DummyPage(), lambda: docs, scope_type="material")
+    resumed = InterleavedController(lambda: docs, scope_type="material")
     resumed.start_session()
     assert resumed.session_id == controller.session_id
     assert resumed.cursor == 1
@@ -269,7 +265,7 @@ def test_controller_hides_source_rates_into_fsrs_and_resumes(temp_db):
 def test_controller_skips_deleted_items_and_requeues_missed(temp_db):
     _ensure_materials(1)
     docs = {1: _doc_two_sections()}
-    controller = InterleavedController(DummyPage(), lambda: docs, scope_type="material")
+    controller = InterleavedController(lambda: docs, scope_type="material")
     controller.start_session()
     first_ref = controller.queue[0]
     doc = docs[1]
@@ -280,7 +276,7 @@ def test_controller_skips_deleted_items_and_requeues_missed(temp_db):
         for section in doc.sections:
             section.entries = [entry for entry in section.entries if entry.id != entry_id]
 
-    resumed = InterleavedController(DummyPage(), lambda: docs, scope_type="material")
+    resumed = InterleavedController(lambda: docs, scope_type="material")
     resumed.start_session()
     controls = resumed.build(PAPER_THEMES["paper"], 15, False)
     assert controls
@@ -311,7 +307,6 @@ def test_controller_single_section_fallback_and_drill(temp_db):
     docs = {1: doc}
     switched: list[str] = []
     controller = InterleavedController(
-        DummyPage(),
         lambda: docs,
         scope_type="material",
         on_switch_to_cards=lambda: switched.append("cards"),
@@ -350,7 +345,7 @@ def test_course_mixed_view_spans_reviewers(temp_db, tmp_path):
 
 def test_course_controller_scope_spans_materials(temp_db):
     docs = {1: _doc_two_sections("Cells"), 2: _doc_two_sections("Genetics")}
-    controller = InterleavedController(DummyPage(), lambda: docs, scope_type="course", scope_ids=[9])
+    controller = InterleavedController(lambda: docs, scope_type="course", scope_ids=[9])
     controller.start_session()
     material_ids = {ref["material_id"] for ref in controller.queue}
     assert material_ids == {1, 2}
