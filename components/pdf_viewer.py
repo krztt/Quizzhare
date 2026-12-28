@@ -321,8 +321,6 @@ def build_view(
 	drawer_tab = ["outline"]
 	highlight_filter = ["all"]
 	expanded_partial_ids: set[str] = set()
-	pending_selection: list[tuple[DocumentSection, str, int, int, str]] = []
-	highlight_btn_ref: list = [None]
 	section_edit_baselines: dict[int, tuple[list[str], list[str], dict[str, tuple[int | None, int | None, str]]]] = {}
 	content_field_refs: dict[int, ft.TextField] = {}
 	png_cache: dict[tuple[int, int, int], bytes] = {}
@@ -712,7 +710,6 @@ def build_view(
 			pdf_outline = []
 		title_field.value = document.title
 		current_page[0] = max(1, min(current_page[0], _max_pages()))
-		pending_selection.clear()
 		expanded_partial_ids.clear()
 		content_field_refs.clear()
 		mixed_extra_docs.clear()
@@ -1030,7 +1027,6 @@ def build_view(
 		target = max(1, min(page_num, _max_pages()))
 		current_page[0] = target
 		page_input.value = str(target)
-		pending_selection.clear()
 		persist_progress()
 		render_all()
 
@@ -1198,7 +1194,6 @@ def build_view(
 			edit_mode[0] = False
 			section_edit_baselines.clear()
 			content_field_refs.clear()
-		pending_selection.clear()
 		persist_progress()
 		mode_hints = {
 			"page": "Viewing rendered PDF pages.",
@@ -1227,7 +1222,6 @@ def build_view(
 
 	def toggle_edit_mode(active: bool):
 		edit_mode[0] = active
-		pending_selection.clear()
 		if active:
 			view_mode[0] = "study"
 			highlighter_mode[0] = False
@@ -1260,12 +1254,19 @@ def build_view(
 		render_sub_toolbar()
 		page.update()
 
-	def on_highlighter_switch(event):
-		highlighter_mode[0] = bool(event.control.value)
-		set_status(f"Highlighter mode {'ON' if highlighter_mode[0] else 'OFF'}. Click a line to highlight.", update_now=True)
+	def toggle_highlighter(_=None):
+		highlighter_mode[0] = not highlighter_mode[0]
+		if highlighter_mode[0]:
+			set_status(f"Highlighter ON ({active_color[0]}). Select text to highlight it, or click a line to highlight the whole line.", update_now=True)
+		else:
+			set_status("Highlighter OFF.", update_now=True)
+		render_sub_toolbar()
+		page.update()
 
 	# ── Selection & annotation handlers ────────────────────────────────────
 	def remember_selection(event, section: DocumentSection, line_id: str, line: str):
+		if not highlighter_mode[0]:
+			return
 		selected_text = event.selected_text or ""
 		if not selected_text or event.selection is None:
 			return
@@ -1280,39 +1281,19 @@ def build_view(
 				return
 			start = found
 			end = found + len(selected_text)
-		pending_selection[:] = [(section, line_id, start, end, line[start:end])]
-		preview = selected_text[:36] + ("..." if len(selected_text) > 36 else "")
-		set_status(f"Selected: \"{preview}\" — click Highlight selection.", update_now=True)
-		highlight_btn = highlight_btn_ref[0]
-		if highlight_btn is not None:
-			highlight_btn.disabled = False
-			try:
-				highlight_btn.update()
-			except Exception:
-				render_sub_toolbar()
-				page.update()
-		else:
-			render_sub_toolbar()
-			page.update()
+		apply_partial_highlight(section, line_id, start, end, line[start:end])
 
-	def highlight_selection(_=None):
-		if not pending_selection:
-			set_status("Drag across text on a line first, then click Highlight selection.")
-			page.update()
-			return
-		section, line_id, start, end, quote = pending_selection[0]
+	def apply_partial_highlight(section: DocumentSection, line_id: str, start: int, end: int, quote: str):
 		existing = next(
 			(e for e in section.entries if not e.is_full_line and e.line_id == line_id and e.start == start and e.end == end),
 			None,
 		)
 		if existing:
 			if existing.color == active_color[0]:
-				section.entries.remove(existing)
-				expanded_partial_ids.discard(existing.id)
-				set_status("Removed partial highlight.")
-			else:
-				existing.color = active_color[0]
-				set_status(f"Recolored highlight to {active_color[0].title()}.")
+				set_status(f"Highlight already {active_color[0]}.")
+				return
+			existing.color = active_color[0]
+			set_status(f"Recolored highlight to {active_color[0].title()}.")
 		else:
 			section.entries.append(HighlightEntry(
 				line_id=line_id,
@@ -1322,7 +1303,6 @@ def build_view(
 				quote=quote,
 			))
 			set_status(f"Added {active_color[0]} highlight.")
-		pending_selection.clear()
 		set_dirty(True)
 		refresh_badge()
 		document.sync_annotations()
@@ -1456,7 +1436,6 @@ def build_view(
 			sq3r_ctrl.forget_section(section.id)
 			content_field_refs.pop(id(section), None)
 			section_edit_baselines.pop(id(section), None)
-			pending_selection.clear()
 			set_dirty(True)
 			refresh_badge()
 			set_status(f"Deleted section: {section.heading}.")
@@ -1862,7 +1841,6 @@ def build_view(
 
 	def render_sub_toolbar():
 		items: list[ft.Control] = []
-		highlight_btn_ref[0] = None
 		is_default = document.preferred_mode == view_mode[0]
 		pin_btn = t.icon_button(
 			ft.Icons.PUSH_PIN if is_default else ft.Icons.PUSH_PIN_OUTLINED,
@@ -1920,21 +1898,44 @@ def build_view(
 					pin_btn,
 				])
 			else:
-				swatches = [
-					_color_swatch(c, active_color[0] == c, lambda _, col=c: set_active_color(col))
-					for c in HIGHLIGHT_COLORS
-				]
-				highlight_btn = t.secondary_button(
-					"Highlight selection",
-					ft.Icons.HIGHLIGHT_ALT,
-					highlight_selection,
-					disabled=not bool(pending_selection),
+				color_dd = t.dropdown(
+					"Highlight color",
+					value=active_color[0],
+					options=[
+						ft.dropdown.Option(
+							key=c,
+							text=c.title(),
+							content=ft.Row([
+								ft.Container(
+									width=14,
+									height=14,
+									border_radius=7,
+									bgcolor=t.HIGHLIGHT_PALETTE.get(c, t.HIGHLIGHT_PALETTE["yellow"])[2],
+								),
+								ft.Text(c.title(), size=13, color=t.TEXT),
+							], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+						)
+						for c in HIGHLIGHT_COLORS
+					],
+					width=150,
+					dense=True,
+					text_size=13,
+					content_padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+					on_select=lambda e: set_active_color(str(e.control.value)),
 				)
-				highlight_btn_ref[0] = highlight_btn
+				highlighter_btn = ft.IconButton(
+					ft.Icons.HIGHLIGHT if highlighter_mode[0] else ft.Icons.HIGHLIGHT_ALT,
+					tooltip="Highlighter on — select text to highlight" if highlighter_mode[0] else "Highlighter off — click to turn on",
+					on_click=toggle_highlighter,
+					icon_color=t.PRIMARY if highlighter_mode[0] else t.MUTED,
+					style=ft.ButtonStyle(
+						shape=ft.RoundedRectangleBorder(radius=10),
+						bgcolor=t.alpha(t.PRIMARY, 0.2) if highlighter_mode[0] else None,
+					),
+				)
 				items.extend([
-					ft.Row(swatches, spacing=6),
-					ft.Switch(label="Highlighter", value=highlighter_mode[0], on_change=on_highlighter_switch),
-					highlight_btn,
+					color_dd,
+					highlighter_btn,
 					ft.Container(width=6),
 					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
 					font_label,
