@@ -138,21 +138,6 @@ def _remap_lines_and_ids(
 	return [lid or new_id("ln") for lid in result]
 
 
-def _closest_match_index(text: str, needle: str, approx_start: int) -> int:
-	if not needle:
-		return -1
-	best = -1
-	best_dist = 10**9
-	pos = text.find(needle)
-	while pos >= 0:
-		dist = abs(pos - approx_start)
-		if dist < best_dist:
-			best = pos
-			best_dist = dist
-		pos = text.find(needle, pos + 1)
-	return best
-
-
 def _build_line_spans(
 	line: str,
 	entries: list[HighlightEntry],
@@ -325,6 +310,7 @@ def build_view(
 	content_field_refs: dict[int, ft.TextField] = {}
 	png_cache: dict[tuple[int, int, int], bytes] = {}
 	render_token = [0]
+	selection_apply_token = [0]
 
 	# Search state
 	search_open = [False]
@@ -1257,7 +1243,7 @@ def build_view(
 	def toggle_highlighter(_=None):
 		highlighter_mode[0] = not highlighter_mode[0]
 		if highlighter_mode[0]:
-			set_status(f"Highlighter ON ({active_color[0]}). Select text to highlight it, or click a line to highlight the whole line.", update_now=True)
+			set_status(f"Highlighter ON ({active_color[0]}). Select text to highlight it.", update_now=True)
 		else:
 			set_status("Highlighter OFF.", update_now=True)
 		render_sub_toolbar()
@@ -1265,23 +1251,22 @@ def build_view(
 
 	# ── Selection & annotation handlers ────────────────────────────────────
 	def remember_selection(event, section: DocumentSection, line_id: str, line: str):
-		if not highlighter_mode[0]:
+		if not highlighter_mode[0] or event.selection is None:
 			return
-		selected_text = event.selected_text or ""
-		if not selected_text or event.selection is None:
+		start = python_index_from_utf16_offset(line, event.selection.start)
+		end = python_index_from_utf16_offset(line, event.selection.end)
+		if start >= end:
 			return
-		raw_start, raw_end = event.selection.start, event.selection.end
-		if raw_start > raw_end:
-			raw_start, raw_end = raw_end, raw_start
-		start = python_index_from_utf16_offset(line, raw_start)
-		end = python_index_from_utf16_offset(line, raw_end)
-		if line[start:end] != selected_text:
-			found = _closest_match_index(line, selected_text, start)
-			if found < 0:
-				return
-			start = found
-			end = found + len(selected_text)
-		apply_partial_highlight(section, line_id, start, end, line[start:end])
+		quote = line[start:end]
+		selection_apply_token[0] += 1
+		token = selection_apply_token[0]
+
+		async def _apply_after_pause():
+			await asyncio.sleep(0.35)
+			if token == selection_apply_token[0] and highlighter_mode[0]:
+				apply_partial_highlight(section, line_id, start, end, quote)
+
+		page.run_task(_apply_after_pause)
 
 	def apply_partial_highlight(section: DocumentSection, line_id: str, start: int, end: int, quote: str):
 		existing = next(
@@ -1307,44 +1292,6 @@ def build_view(
 		refresh_badge()
 		document.sync_annotations()
 		render_all()
-
-	def toggle_full_line_highlight(section: DocumentSection, line_id: str, line_text: str):
-		existing = next((e for e in section.entries if e.is_full_line and e.line_id == line_id), None)
-		if existing:
-			if existing.color == active_color[0]:
-				def _remove():
-					if existing in section.entries:
-						section.entries.remove(existing)
-					set_dirty(True)
-					refresh_badge()
-					document.sync_annotations()
-					set_status("Removed line highlight.")
-					render_all()
-
-				if existing.note.strip():
-					page.show_dialog(t.dialog_shell(
-						"Remove highlight and note?",
-						ft.Text("This highlight has a note attached. Remove both?", color=t.MUTED, width=t.dialog_content_width(page, 340)),
-						[
-							t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
-							t.danger_button("Remove", ft.Icons.DELETE, lambda _: (page.pop_dialog(), _remove())),
-						],
-					))
-				else:
-					_remove()
-			else:
-				existing.color = active_color[0]
-				set_dirty(True)
-				document.sync_annotations()
-				set_status(f"Recolored line highlight to {active_color[0].title()}.")
-				render_all()
-		else:
-			section.entries.append(HighlightEntry(line_id=line_id, color=active_color[0], quote=line_text))
-			set_dirty(True)
-			refresh_badge()
-			document.sync_annotations()
-			set_status(f"Highlighted line ({active_color[0]}).")
-			render_all()
 
 	def update_entry_note(entry: HighlightEntry, note_text: str):
 		entry.note = note_text
@@ -1898,33 +1845,44 @@ def build_view(
 					pin_btn,
 				])
 			else:
-				color_dd = t.dropdown(
-					"Highlight color",
-					value=active_color[0],
-					options=[
-						ft.dropdown.Option(
-							key=c,
-							text=c.title(),
-							content=ft.Row([
-								ft.Container(
-									width=14,
-									height=14,
-									border_radius=7,
+				active_accent = t.HIGHLIGHT_PALETTE.get(active_color[0], t.HIGHLIGHT_PALETTE["yellow"])[2]
+				color_dd = ft.PopupMenuButton(
+					tooltip=f"Highlight color: {active_color[0].title()}",
+					padding=0,
+					shape=ft.RoundedRectangleBorder(radius=10),
+					content=ft.Container(
+						content=ft.Row([
+							ft.Container(width=18, height=18, border_radius=9, bgcolor=active_accent),
+							ft.Icon(ft.Icons.ARROW_DROP_DOWN, size=18, color=t.MUTED),
+						], spacing=2, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+						padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+						border=ft.Border.all(1, t.LINE),
+						border_radius=10,
+						bgcolor=t.RAISED,
+					),
+					items=[
+						ft.PopupMenuItem(
+							content=ft.Container(
+								content=ft.Container(
+									width=20,
+									height=20,
+									border_radius=10,
 									bgcolor=t.HIGHLIGHT_PALETTE.get(c, t.HIGHLIGHT_PALETTE["yellow"])[2],
 								),
-								ft.Text(c.title(), size=13, color=t.TEXT),
-							], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+								padding=ft.Padding.all(4),
+								border=ft.Border.all(2, t.TEXT) if active_color[0] == c else None,
+								border_radius=14,
+							),
+							tooltip=f"{c.title()} highlight",
+							on_click=lambda e, col=c: set_active_color(col),
+							padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+							height=44,
 						)
 						for c in HIGHLIGHT_COLORS
 					],
-					width=150,
-					dense=True,
-					text_size=13,
-					content_padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-					on_select=lambda e: set_active_color(str(e.control.value)),
 				)
 				highlighter_btn = ft.IconButton(
-					ft.Icons.HIGHLIGHT if highlighter_mode[0] else ft.Icons.HIGHLIGHT_ALT,
+					ft.Icons.BORDER_COLOR if highlighter_mode[0] else ft.Icons.BORDER_COLOR_OUTLINED,
 					tooltip="Highlighter on — select text to highlight" if highlighter_mode[0] else "Highlighter off — click to turn on",
 					on_click=toggle_highlighter,
 					icon_color=t.PRIMARY if highlighter_mode[0] else t.MUTED,
@@ -2084,7 +2042,6 @@ def build_view(
 						content=text_control,
 						padding=ft.Padding.symmetric(horizontal=4, vertical=2),
 						border_radius=4,
-						on_click=lambda _, s=section, lid=line_id, txt=line: toggle_full_line_highlight(s, lid, txt) if highlighter_mode[0] else None,
 					)
 					block_controls: list[ft.Control] = [text_container]
 
