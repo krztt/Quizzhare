@@ -7,6 +7,7 @@ import flet as ft
 import theme as t
 from components import srs_engine
 from components.accessibility import sr, sr_heading
+from components.ui import StudySessionShell, StatusBadge
 from components.interleaved import (
 	DEFAULT_NEW_LIMIT,
 	build_interleaved_queue,
@@ -386,6 +387,11 @@ class InterleavedController:
 			if on_refresh:
 				on_refresh()
 			return True
+		if key == "h" and not self.revealed:
+			self.show_hint = not self.show_hint
+			if on_refresh:
+				on_refresh()
+			return True
 		if self.revealed and key in {"1", "2", "3", "4"}:
 			self.rate(_RATING_ORDER[int(key) - 1], on_refresh=on_refresh, on_status=on_status)
 			return True
@@ -416,9 +422,11 @@ class InterleavedController:
 		on_refresh=None,
 		on_status=None,
 		content_width: int = 1020,
+		on_exit=None,
 	) -> list[ft.Control]:
 		on_refresh = on_refresh or (lambda: None)
 		on_status = on_status or self.on_status or (lambda _message: None)
+		paper_cfg = t.for_paper(paper_cfg)
 		self.ensure_started()
 		card_width = min(MIXED_CONTENT_WIDTH, max(280, content_width))
 		controls: list[ft.Control] = [self._toolbar(card_width, on_refresh, on_status)]
@@ -440,7 +448,10 @@ class InterleavedController:
 			controls.append(self._breakdown_card(card_width, on_refresh, on_status))
 			return controls
 		self._current = item
-		controls.extend(self._item_controls(item, paper_cfg, font_size, narrow, card_width, on_refresh, on_status))
+		controls.extend(self._item_controls(
+			item, paper_cfg, font_size, narrow, card_width, on_refresh, on_status,
+			on_exit=on_exit,
+		))
 		return controls
 
 	def stats_total(self) -> int:
@@ -458,10 +469,10 @@ class InterleavedController:
 			ft.Icon(ft.Icons.SHUFFLE, size=18, color=t.PRIMARY),
 			ft.Text("Mixed Review", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
 			t.pill(f"{position} / {total}", t.PRIMARY),
-			ft.Switch(label="Show hint", value=self.show_hint, on_change=toggle_hint),
+			ft.Switch(label="Show hint (H)", value=self.show_hint, on_change=toggle_hint),
 		]
 		if self.on_change_sections is not None:
-			buttons.append(t.ghost_button("Sections…", ft.Icons.CHECKLIST, lambda _: self.on_change_sections()))
+			buttons.append(t.ghost_button("Sections\u2026", ft.Icons.CHECKLIST, lambda _: self.on_change_sections()))
 		buttons.append(t.ghost_button("New session", ft.Icons.REPLAY, lambda _: self._restart_new_session(on_refresh, on_status)))
 		return ft.Container(
 			content=ft.Row(buttons, spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -524,30 +535,26 @@ class InterleavedController:
 		card_width: int,
 		on_refresh,
 		on_status,
+		on_exit=None,
 	) -> list[ft.Control]:
-		warn_fg = paper_cfg.get("warn_fg", t.WARN)
-		primary_fg = paper_cfg.get("primary_fg", t.PRIMARY)
-		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
+		paper_cfg = t.for_paper(paper_cfg)
+		warn_fg = paper_cfg["warn_fg"]
+		success_fg = paper_cfg["success_fg"]
 		mid = int(item["material_id"])
 		rec = (self._srs_maps.get(mid) or {}).get(item["item_id"])
 		m_label = srs_engine.mastery_label(rec)
-		paper_mastery_colors = {
-			"New": paper_cfg["muted"],
-			"Learning": warn_fg,
-			"Reviewing": primary_fg,
-			"Mastered": success_fg,
-		}
+		mastery_tone = {"New": "muted", "Learning": "warn", "Reviewing": "primary", "Mastered": "success"}
 		total = len(self.queue)
 		meta: list[ft.Control] = [
-			t.pill("CLOZE" if item["item_type"] == "cloze" else "FLASHCARD", primary_fg),
-			t.pill("BACK" if self.revealed else "FRONT", success_fg if self.revealed else paper_cfg["muted"]),
-			t.pill(m_label, paper_mastery_colors.get(m_label, paper_cfg["muted"])),
-			ft.Container(expand=True),
-			ft.Text(f"{self.cursor + 1} / {total}", size=12, color=paper_cfg["muted"], weight=ft.FontWeight.W_600),
+			StatusBadge("CLOZE" if item["item_type"] == "cloze" else "FLASHCARD", "primary", paper_cfg=paper_cfg),
+			StatusBadge("BACK" if self.revealed else "FRONT", "success" if self.revealed else "muted", paper_cfg=paper_cfg),
+			StatusBadge(m_label, mastery_tone.get(m_label, "muted"), paper_cfg=paper_cfg),
 		]
+		for tag in (item.get("item_tags") or [])[:2]:
+			meta.append(StatusBadge(str(tag), "muted", paper_cfg=paper_cfg))
 		face_children: list[ft.Control] = [
-			ft.Row(meta, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-			ft.Divider(color=paper_cfg["border"], height=12),
+			ft.Row(meta, spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			ft.Divider(color=paper_cfg["border_subtle"], height=12),
 		]
 		if self.revealed:
 			face_children.append(ft.Container(
@@ -556,12 +563,12 @@ class InterleavedController:
 						item["back"],
 						size=19 if not narrow else 17,
 						weight=ft.FontWeight.W_600,
-						color=paper_cfg["text"],
+						color=paper_cfg["text_primary"],
 						text_align=ft.TextAlign.CENTER,
 						selectable=True,
 					),
 					*(
-						[ft.Text(item["detail"], size=13, color=paper_cfg["muted"], text_align=ft.TextAlign.CENTER, selectable=True)]
+						[ft.Text(item["detail"], size=13, color=paper_cfg["text_muted"], text_align=ft.TextAlign.CENTER, selectable=True)]
 						if item.get("detail")
 						else []
 					),
@@ -576,7 +583,7 @@ class InterleavedController:
 					item["front"],
 					size=19 if not narrow else 17,
 					weight=ft.FontWeight.W_600,
-					color=paper_cfg["text"],
+					color=paper_cfg["text_primary"],
 					text_align=ft.TextAlign.CENTER,
 					selectable=True,
 				),
@@ -586,7 +593,7 @@ class InterleavedController:
 				if item.get("hint_note"):
 					hint += f" · {item['hint_note']}"
 				front_children.append(ft.Text(hint, size=12, color=warn_fg, italic=True, text_align=ft.TextAlign.CENTER))
-			front_children.append(ft.Text("Tap card or press Space to reveal answer", size=12, color=paper_cfg["muted"]))
+			front_children.append(ft.Text("Tap card or press Space to reveal answer", size=12, color=paper_cfg["text_muted"]))
 			face_children.append(ft.Container(
 				content=ft.Column(front_children, horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER, spacing=14, scroll=ft.ScrollMode.AUTO),
 				height=210,
@@ -595,11 +602,8 @@ class InterleavedController:
 			))
 		face = ft.Container(
 			content=ft.Column(face_children, spacing=8),
-			width=card_width,
-			padding=22 if not narrow else 16,
-			bgcolor=paper_cfg["bg"],
-			border_radius=18,
-			border=ft.Border.all(2, success_fg if self.revealed else paper_cfg["border"]),
+			padding=4,
+			border_radius=12,
 			ink=True,
 			on_click=lambda _: (setattr(self, "revealed", True), on_refresh()) if not self.revealed else None,
 		)
@@ -611,59 +615,73 @@ class InterleavedController:
 			button=True,
 		)
 
-		progress = ft.Container(
-			content=ft.ProgressBar(value=self.cursor / max(1, total), color=t.PRIMARY, bgcolor=t.RAISED, bar_height=6),
-			width=card_width,
-			border_radius=6,
-		)
-		controls: list[ft.Control] = [progress, face]
+		stage: list[ft.Control] = [face]
+		primary_action = None
+		rating_btns: list[ft.Control] = []
+		hints = [("Space", "reveal"), ("H", "hint"), ("1-4", "rate")]
 
 		if not self.revealed:
-			controls.append(ft.Row([
-				t.primary_button("Show Answer (Space)", ft.Icons.FLIP, lambda _: (setattr(self, "revealed", True), on_refresh())),
-			], alignment=ft.MainAxisAlignment.CENTER))
-			return controls
-
-		source_label = f"From {item['section_heading']}"
-		if self.scope_type == "course":
-			source_label = f"From {item['document_title']} · {item['section_heading']}"
-		source_row: list[ft.Control] = [
-			ft.Icon(ft.Icons.LABEL_OUTLINE, size=15, color=paper_cfg["muted"]),
-			ft.Text(source_label, size=12, color=paper_cfg["muted"], expand=True),
-		]
-		if self.on_open_section is not None:
-			source_row.append(t.ghost_button(
-				"Jump to section",
-				ft.Icons.OPEN_IN_NEW,
-				lambda _, m=mid, s=item["section_id"]: self.on_open_section(m, s),
+			primary_action = t.primary_button(
+				"Show Answer (Space)",
+				ft.Icons.FLIP,
+				lambda _: (setattr(self, "revealed", True), on_refresh()),
+				paper_cfg=paper_cfg,
+			)
+		else:
+			source_label = f"From {item['section_heading']}"
+			if self.scope_type == "course":
+				source_label = f"From {item['document_title']} · {item['section_heading']}"
+			source_row: list[ft.Control] = [
+				ft.Icon(ft.Icons.LABEL_OUTLINE, size=15, color=paper_cfg["text_muted"]),
+				ft.Text(source_label, size=12, color=paper_cfg["text_muted"], expand=True),
+			]
+			if self.on_open_section is not None:
+				source_row.append(t.ghost_button(
+					"Jump to section",
+					ft.Icons.OPEN_IN_NEW,
+					lambda _, m=mid, s=item["section_id"]: self.on_open_section(m, s),
+					paper_cfg=paper_cfg,
+				))
+			stage.append(ft.Container(
+				content=ft.Row(source_row, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+				border_radius=10,
+				bgcolor=paper_cfg["bg_elevated"],
+				border=ft.Border.all(1, paper_cfg["border_subtle"]),
 			))
-		controls.append(ft.Container(
-			content=ft.Row(source_row, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-			width=card_width,
-			padding=ft.Padding.symmetric(horizontal=12, vertical=6),
-			border_radius=10,
-			bgcolor=t.PANEL,
-			border=ft.Border.all(1, t.LINE),
-		))
 
-		intervals = srs_engine.preview_intervals(rec)
-		rating_btns: list[ft.Control] = []
-		for idx, key in enumerate(_RATING_ORDER, start=1):
-			col = _RATING_PILL_COLORS[key]
-			rating_btns.append(sr(ft.Container(
-				content=ft.Column([
-					ft.Text(f"{srs_engine.RATING_LABELS[key]} ({idx})", size=13, weight=ft.FontWeight.W_700, color=col),
-					ft.Text(intervals[key], size=11, color=t.MUTED),
-				], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
-				padding=ft.Padding.symmetric(horizontal=18, vertical=10),
-				border_radius=12,
-				bgcolor=t.alpha(col, 0.14),
-				border=ft.Border.all(1.5, col),
-				ink=True,
-				on_click=lambda _, rk=key: self.rate(rk, on_refresh=on_refresh, on_status=on_status),
-			), label=f"Rate {srs_engine.RATING_LABELS[key]}. Next review in {intervals[key]}.", button=True))
-		controls.append(ft.Row(rating_btns, spacing=10, alignment=ft.MainAxisAlignment.CENTER, wrap=True))
-		return controls
+			intervals = srs_engine.preview_intervals(rec)
+			tones = {"again": "danger", "hard": "warn", "good": "success", "easy": "primary"}
+			for idx, key in enumerate(_RATING_ORDER, start=1):
+				tone = tones.get(key, "primary")
+				col = paper_cfg[f"{tone}_fg"]
+				rating_btns.append(sr(ft.Container(
+					content=ft.Column([
+						ft.Text(f"{srs_engine.RATING_LABELS[key]} ({idx})", size=13, weight=ft.FontWeight.W_700, color=col),
+						ft.Text(intervals[key], size=11, color=paper_cfg["text_muted"]),
+					], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
+					padding=ft.Padding.symmetric(horizontal=18, vertical=10),
+					border_radius=12,
+					bgcolor=paper_cfg[f"{tone}_bg"],
+					border=ft.Border.all(1.5, col),
+					ink=True,
+					on_click=lambda _, rk=key: self.rate(rk, on_refresh=on_refresh, on_status=on_status),
+				), label=f"Rate {srs_engine.RATING_LABELS[key]}. Next review in {intervals[key]}.", button=True))
+
+		return [StudySessionShell(
+			paper_cfg=paper_cfg,
+			progress_value=self.cursor / max(1, total),
+			counter=f"{self.cursor + 1} / {total}",
+			scope=item["section_heading"] if self.revealed else None,
+			on_exit=on_exit,
+			exit_tooltip="Exit mixed review",
+			stage=stage,
+			primary_action=primary_action,
+			rating_buttons=rating_btns,
+			hints=hints,
+			narrow=narrow,
+			content_width=min(t.CONTENT_MAX_WIDTH, card_width),
+		)]
 
 	def _breakdown_card(self, card_width: int, on_refresh, on_status) -> ft.Container:
 		stats_sections = (self.stats or {}).get("sections") or {}
@@ -822,6 +840,7 @@ def build_course_mixed_view(
 			on_refresh=refresh,
 			on_status=lambda message: (setattr(notice, "value", message), _safe_update(page)),
 			content_width=content_width,
+			on_exit=on_close,
 		)
 		_safe_update(page)
 

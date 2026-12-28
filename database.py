@@ -985,6 +985,40 @@ def delete_interleaved_session(session_id: int) -> bool:
 		return cursor_obj.rowcount > 0
 
 
+def get_latest_incomplete_interleaved_session() -> dict[str, Any] | None:
+	"""Return the newest mixed session that still has items left."""
+	with _get_connection() as conn:
+		rows = conn.execute(
+			"SELECT * FROM interleaved_sessions ORDER BY updated_at DESC, id DESC"
+		).fetchall()
+	for row in rows:
+		entry = _interleaved_row_to_dict(row)
+		if entry["cursor"] < len(entry["queue"]):
+			return entry
+	return None
+
+
+def get_due_cards_overview() -> dict[str, Any]:
+	"""Count FSRS cards due now, overall and per material."""
+	now_local = datetime.now().astimezone()
+	due = 0
+	by_material: dict[int, int] = {}
+	with _get_connection() as conn:
+		rows = conn.execute("SELECT material_id, due_at FROM card_srs_state").fetchall()
+	for row in rows:
+		parsed = _parse_timestamp(row["due_at"])
+		if parsed is not None and parsed > now_local:
+			continue
+		due += 1
+		try:
+			mid = int(row["material_id"])
+		except (TypeError, ValueError):
+			continue
+		by_material[mid] = by_material.get(mid, 0) + 1
+	first_mid = max(by_material, key=lambda m: by_material[m]) if by_material else None
+	return {"due": due, "by_material": by_material, "first_material_id": first_mid}
+
+
 def get_section_weakness(material_id: int) -> dict[str, float]:
 	"""Return a 0..1 recall score per section (lower is weaker) from local history."""
 	scores: dict[str, list[float]] = {}

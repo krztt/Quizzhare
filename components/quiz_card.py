@@ -4,6 +4,7 @@ import flet as ft
 
 import theme as t
 from components.accessibility import sr, sr_heading
+from components.ui import StudySessionShell
 from file_handler import parse_quiz
 
 
@@ -75,12 +76,8 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 	results_surface = [None]
 
 	def apply_narrow():
-		if screen[0] == "results" and results_surface[0] is not None:
-			results_surface[0].padding = 20 if narrow[0] else 32
-		elif question_surface[0] is not None:
-			question_surface[0].padding = 16 if narrow[0] else 24
-			if question_text[0] is not None:
-				question_text[0].size = 19 if narrow[0] else 22
+		if question_text[0] is not None:
+			question_text[0].size = 19 if narrow[0] else 22
 		page.update()
 
 	# ── Option tiles (multiple choice) ─────────────────────────────────────
@@ -135,7 +132,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 		step_label.value = f"Question {current[0] + 1} of {total}"
 
 		feedback = ft.Container(visible=False)
-		actions = ft.Row(spacing=8)
+		action_slot = ft.Container()
 		answer_field = None
 
 		if question.get("type", "multiple_choice") == "identification":
@@ -203,31 +200,30 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 				paint_options(correct=correct_answer)
 
 			is_last = current[0] + 1 >= total
-			actions.controls = [
-				t.primary_button(
-					"See results" if is_last else "Next question",
-					ft.Icons.EMOJI_EVENTS if is_last else ft.Icons.ARROW_FORWARD,
-					lambda _: show_results() if is_last else next_question(),
-				)
-			]
+			action_slot.content = t.primary_button(
+				"See results" if is_last else "Next question",
+				ft.Icons.EMOJI_EVENTS if is_last else ft.Icons.ARROW_FORWARD,
+				lambda _: show_results() if is_last else next_question(),
+			)
 			page.update()
 
-		actions.controls = [t.primary_button("Check answer", ft.Icons.CHECK, submit)]
+		action_slot.content = t.primary_button("Check answer", ft.Icons.CHECK, submit)
 
 		screen[0] = "question"
 		results_surface[0] = None
 		question_text[0] = ft.Text(question["question"], size=19 if narrow[0] else 22, weight=ft.FontWeight.W_600, color=t.TEXT, selectable=True)
-		question_surface[0] = t.surface(
-			sr_heading(question_text[0], level=2),
-			padding=16 if narrow[0] else 24,
-			radius=16,
-		)
-		body.controls = [
-			question_surface[0],
-			answer_area,
-			feedback,
-			actions,
-		]
+		question_surface[0] = sr_heading(question_text[0], level=2)
+		body.controls = [StudySessionShell(
+			progress_value=current[0] / max(1, total),
+			counter=step_label.value,
+			on_exit=close_view if on_close else None,
+			exit_tooltip="Exit quiz",
+			stage=[question_surface[0], answer_area, feedback],
+			footer=[action_slot],
+			hints=[("Enter", "submit")],
+			narrow=narrow[0],
+			content_width=min(t.CONTENT_MAX_WIDTH, max(280, int((page.width or 1000) - 48))),
+		)]
 		page.update()
 
 	def next_question():
@@ -269,15 +265,19 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 
 		screen[0] = "results"
 		question_surface[0] = None
-		results_surface[0] = t.surface(
-			ft.Column([
+		results_surface[0] = StudySessionShell(
+			progress_value=1.0,
+			counter="Finished",
+			on_exit=close_view if on_close else None,
+			exit_tooltip="Exit quiz",
+			stage=ft.Column([
 				ring,
 				ft.Text("Quiz complete", size=22, weight=ft.FontWeight.W_700, color=t.TEXT),
 				ft.Text(message, size=14, color=t.MUTED, text_align=ft.TextAlign.CENTER),
-				ft.Row(buttons, alignment=ft.MainAxisAlignment.CENTER, spacing=10, wrap=True),
 			], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=16),
-			padding=20 if narrow[0] else 32,
-			radius=18,
+			footer=[ft.Row(buttons, alignment=ft.MainAxisAlignment.CENTER, spacing=10, wrap=True)],
+			narrow=narrow[0],
+			content_width=min(t.CONTENT_MAX_WIDTH, max(280, int((page.width or 1000) - 48))),
 		)
 		body.controls = [results_surface[0]]
 		page.update()
@@ -290,7 +290,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 
 	content = ft.ResponsiveRow([
 		ft.Container(
-			content=ft.Column([progress, body], spacing=20),
+			content=ft.Column([body], spacing=20, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
 			col={"xs": 12, "md": 10, "lg": 8},
 		)
 	], alignment=ft.MainAxisAlignment.CENTER)

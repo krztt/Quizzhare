@@ -62,6 +62,13 @@ _MODE_META = [
 ]
 _VALID_MODES = {mode_id for mode_id, _, _ in _MODE_META}
 
+# Study modes grouped by learning stage (Read / Practice / Explain).
+_MODE_GROUPS = [
+	("Read", ("page", "study", "cornell", "sq3r")),
+	("Practice", ("cloze", "cards", "mixed")),
+	("Explain", ("blurt", "feynman")),
+]
+
 
 def empty_document(file_path: str = "", preferred_mode: str = "study") -> ParsedDocument:
 	base_name = Path(file_path).stem if file_path else "Untitled reviewer"
@@ -215,12 +222,13 @@ def _build_line_spans(
 
 def _color_swatch(color_name: str, selected: bool, on_click, size: int = 20) -> ft.Container:
 	accent = t.HIGHLIGHT_PALETTE.get(color_name, t.HIGHLIGHT_PALETTE["yellow"])[2]
+	ink = t.PAPER_THEMES["paper"]["text_primary"]
 	return ft.Container(
 		width=size,
 		height=size,
 		border_radius=size // 2,
 		bgcolor=accent,
-		border=ft.Border.all(2.5 if selected else 1, t.TEXT if selected else t.alpha("#000000", 0.25)),
+		border=ft.Border.all(2.5 if selected else 1, ink if selected else t.alpha(ink, 0.35)),
 		tooltip=f"{color_name.title()} highlight",
 		ink=True,
 		on_click=on_click,
@@ -362,8 +370,19 @@ def build_view(
 
 	# ── Shared controls ────────────────────────────────────────────────────
 	status = ft.Text(initial_status, color=t.MUTED, size=13, expand=True)
-	unsaved_pill = t.pill("• Unsaved", t.WARN)
-	unsaved_pill.visible = False
+
+	# Inline save-state chip: Saved / Unsaved changes / N highlights need relinking.
+	_dark_pal = t.palette("dark")
+	save_dot = ft.Container(width=8, height=8, border_radius=4, bgcolor=_dark_pal["success_fg"])
+	save_text = ft.Text("Saved", size=11, weight=ft.FontWeight.W_600, color=_dark_pal["success_fg"])
+	save_chip = ft.Container(
+		content=ft.Row([save_dot, save_text], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+		padding=ft.Padding.symmetric(horizontal=9, vertical=4),
+		border_radius=20,
+		bgcolor=_dark_pal["success_bg"],
+		border=ft.Border.all(1, _dark_pal["success_fg"]),
+		tooltip="Save state",
+	)
 
 	title_field = t.text_field("Reviewer title", value=document.title, expand=True, dense=True)
 	page_input = ft.TextField(
@@ -377,7 +396,8 @@ def build_view(
 	)
 	page_total_label = ft.Text(f"/ {_max_pages()}", color=t.MUTED, size=13)
 	zoom_label = ft.Text(f"{zoom_percent[0]}%", color=t.TEXT, size=13, width=48, text_align=ft.TextAlign.CENTER)
-	font_label = ft.Text(f"{font_size[0]}", color=t.TEXT, size=12, width=24, text_align=ft.TextAlign.CENTER)
+	font_base = 15 if not narrow[0] else 16
+	font_size[0] = font_base
 
 	search_field = t.text_field("Find in document...", dense=True, expand=True)
 	search_count_label = ft.Text("", color=t.MUTED, size=12)
@@ -450,14 +470,30 @@ def build_view(
 			except Exception:
 				pass
 
-	def set_dirty(flag: bool = True, update_now: bool = False):
-		dirty[0] = flag
-		unsaved_pill.visible = flag
+	def refresh_save_chip(update_now: bool = False):
+		if dirty[0]:
+			orphans = count_total_orphans()
+			if orphans > 0:
+				label, tone = f"{orphans} highlight(s) need relinking", "danger"
+			else:
+				label, tone = "Unsaved changes", "warn"
+		else:
+			label, tone = "Saved", "success"
+		fg = _dark_pal[f"{tone}_fg"]
+		save_text.value = label
+		save_text.color = fg
+		save_dot.bgcolor = fg
+		save_chip.bgcolor = _dark_pal[f"{tone}_bg"]
+		save_chip.border = ft.Border.all(1, fg)
 		if update_now:
 			try:
-				unsaved_pill.update()
+				save_chip.update()
 			except Exception:
 				pass
+
+	def set_dirty(flag: bool = True, update_now: bool = False):
+		dirty[0] = flag
+		refresh_save_chip(update_now=update_now)
 
 	pomodoro = PomodoroController(
 		page,
@@ -566,6 +602,8 @@ def build_view(
 
 	def count_total_orphans() -> int:
 		return sum(reconcile_section_entries(sec) for sec in document.sections)
+
+	refresh_save_chip()
 
 	def refresh_badge():
 		count = document.annotation_count()
@@ -1224,10 +1262,34 @@ def build_view(
 		_render_page_view_async()
 		zoom_label.update()
 
-	def change_font(delta: int):
-		font_size[0] = max(12, min(24, font_size[0] + delta))
-		font_label.value = str(font_size[0])
-		render_content_only()
+	def set_font_size(size: int):
+		font_size[0] = max(12, min(24, int(size)))
+		render_all()
+
+	def _font_size_control() -> ft.Control:
+		options = [("S", 13), ("M", font_base), ("L", 19)]
+		buttons: list[ft.Control] = []
+		for label, size in options:
+			active = font_size[0] == size
+			buttons.append(sr(ft.Container(
+				content=ft.Text(label, size=11, weight=ft.FontWeight.W_700, color=t.PRIMARY if active else t.MUTED),
+				padding=ft.Padding.symmetric(horizontal=9, vertical=5),
+				border_radius=8,
+				bgcolor=t.PRIMARY_SOFT if active else None,
+				ink=True,
+				on_click=lambda _, s=size: set_font_size(s),
+			), f"Reading text size {label}" + (" (current)" if active else ""), button=True))
+		return ft.Container(
+			content=ft.Row([
+				ft.Icon(ft.Icons.TEXT_FIELDS, size=16, color=t.MUTED),
+				*buttons,
+			], spacing=0, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=3, vertical=2),
+			border_radius=10,
+			bgcolor=t.RAISED,
+			border=ft.Border.all(1, t.LINE),
+			tooltip="Reading text size",
+		)
 
 	def cycle_paper_theme(_=None):
 		order = ["paper", "sepia", "dark"]
@@ -1251,11 +1313,17 @@ def build_view(
 
 	# ── Selection & annotation handlers ────────────────────────────────────
 	def remember_selection(event, section: DocumentSection, line_id: str, line: str):
-		if not highlighter_mode[0] or event.selection is None:
+		if not highlighter_mode[0]:
 			return
-		start = python_index_from_utf16_offset(line, event.selection.start)
-		end = python_index_from_utf16_offset(line, event.selection.end)
+		selection = event.selection
+		if selection is None:
+			selection_apply_token[0] += 1
+			return
+		start = python_index_from_utf16_offset(line, selection.start)
+		end = python_index_from_utf16_offset(line, selection.end)
 		if start >= end:
+			# Cleared selection (for example a tap outside on mobile): cancel any pending highlight.
+			selection_apply_token[0] += 1
 			return
 		quote = line[start:end]
 		selection_apply_token[0] += 1
@@ -1664,7 +1732,74 @@ def build_view(
 			_render_page_view_async()
 		page.update()
 
-	# ── Header & Sub-toolbar builders ──────────────────────────────────────
+		# ── Header & Sub-toolbar builders ──────────────────────────────────────
+	def _grouped_modes(available_modes):
+		by_id = {mid: (mid, label, icon) for mid, label, icon in available_modes}
+		groups = []
+		for group_name, ids in _MODE_GROUPS:
+			group_items = [by_id[m] for m in ids if m in by_id]
+			if group_items:
+				groups.append((group_name, group_items))
+		return groups
+
+	def open_mode_sheet(_=None):
+		"""Narrow-screen mode picker: grouped modal sheet (Read/Practice/Explain)."""
+		available_modes = [
+			item for item in _MODE_META
+			if item[0] != "page" or pdf_available
+		]
+		rows: list[ft.Control] = []
+		for group_name, group_items in _grouped_modes(available_modes):
+			rows.append(ft.Text(group_name.upper(), size=10, weight=ft.FontWeight.W_700, color=t.MUTED))
+			for mode_id, label, icon_name in group_items:
+				active = mode_id == view_mode[0]
+				rows.append(sr(ft.Container(
+					content=ft.Row([
+						ft.Icon(icon_name, size=18, color=t.PRIMARY if active else t.MUTED),
+						ft.Text(label, size=13, weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_400, color=t.TEXT, expand=True),
+						*([ft.Icon(ft.Icons.CHECK, size=16, color=t.PRIMARY)] if active else []),
+					], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+					padding=ft.Padding.symmetric(horizontal=12, vertical=12),
+					border_radius=10,
+					bgcolor=t.PRIMARY_SOFT if active else None,
+					ink=True,
+					tooltip=f"Switch to {label}",
+					on_click=lambda _, m=mode_id: (page.pop_dialog(), open_mix_sections_dialog() if m == "mixed" else set_view_mode(m)),
+				), f"{label} study mode" + (" (current)" if active else ""), button=True))
+		page.show_dialog(ft.BottomSheet(
+			content=ft.Container(
+				content=ft.Column([
+					ft.Row([
+						ft.Text("Study mode", size=15, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True),
+						t.icon_button(ft.Icons.CLOSE, "Close mode picker", lambda _: page.pop_dialog()),
+					], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+					ft.Column(rows, spacing=6, scroll=ft.ScrollMode.AUTO, expand=True),
+				], spacing=10, expand=True),
+				padding=16,
+				height=max(200, min(560, int((page.height or 720) * 0.8))),
+				bgcolor=t.PANEL,
+			),
+			bgcolor=t.PANEL,
+		))
+		page.update()
+
+	def _export_pdf(_=None):
+		open_pdf_export_dialog(
+			page,
+			document,
+			exports_dir,
+			course_id=_current_course_id(),
+			on_status=lambda msg: set_status(msg, update_now=True),
+		)
+
+	def _toggle_edit_from_menu(_=None):
+		if edit_mode[0]:
+			toggle_edit_mode(False)
+		else:
+			if view_mode[0] != "study":
+				set_view_mode("study")
+			toggle_edit_mode(True)
+
 	def render_header():
 		available_modes = [
 			item for item in _MODE_META
@@ -1674,54 +1809,81 @@ def build_view(
 			(item for item in available_modes if item[0] == view_mode[0]),
 			available_modes[0],
 		)
-		mode_menu = ft.PopupMenuButton(
-			tooltip="Switch study mode",
-			content=ft.Container(
-				content=ft.Row([
-					ft.Icon(cur_icon, size=15, color=t.PRIMARY),
-					ft.Text(
-						cur_label if not narrow[0] else cur_label.split()[0],
-						size=12,
-						weight=ft.FontWeight.W_600,
-						color=t.TEXT,
-					),
-					ft.Icon(ft.Icons.ARROW_DROP_DOWN, size=16, color=t.MUTED),
-				], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-				padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-				border_radius=10,
-				bgcolor=t.RAISED,
-				border=ft.Border.all(1, t.LINE),
-			),
-			items=[
-				ft.PopupMenuItem(
-					content=f"{'✓ ' if mode_id == cur_id else ''}{label}",
-					icon=icon_name,
-					on_click=lambda _, m=mode_id: open_mix_sections_dialog() if m == "mixed" else set_view_mode(m),
-			)
-			for mode_id, label, icon_name in available_modes
-		],
-	)
-		mode_menu = sr(mode_menu, f"Study mode: {cur_label}. Open to switch study mode.", button=True)
-
-		export_btn = t.icon_button(
-			ft.Icons.PICTURE_AS_PDF_OUTLINED,
-			"Export printable study PDF",
-			lambda _: open_pdf_export_dialog(
-				page,
-				document,
-				exports_dir,
-				course_id=_current_course_id(),
-				on_status=lambda msg: set_status(msg, update_now=True),
-			),
-			color=t.TEXT,
+		mode_trigger = ft.Container(
+			content=ft.Row([
+				ft.Icon(cur_icon, size=15, color=t.PRIMARY),
+				ft.Text(
+					cur_label if not narrow[0] else cur_label.split()[0],
+					size=12,
+					weight=ft.FontWeight.W_600,
+					color=t.TEXT,
+				),
+				ft.Icon(ft.Icons.ARROW_DROP_DOWN, size=16, color=t.MUTED),
+			], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+			border_radius=10,
+			bgcolor=t.RAISED,
+			border=ft.Border.all(1, t.LINE),
 		)
-		find_btn = t.icon_button(ft.Icons.SEARCH, "Find (Ctrl+F)", toggle_search, color=t.PRIMARY if search_open[0] else t.TEXT)
+		if narrow[0]:
+			mode_picker = sr(ft.Container(
+				content=mode_trigger,
+				ink=True,
+				tooltip="Switch study mode",
+				on_click=open_mode_sheet,
+			), f"Study mode: {cur_label}. Open to switch study mode.", button=True)
+		else:
+			menu_items: list[ft.Control] = []
+			for group_name, group_items in _grouped_modes(available_modes):
+				menu_items.append(ft.PopupMenuItem(
+					content=ft.Text(group_name.upper(), size=10, weight=ft.FontWeight.W_700, color=t.MUTED),
+					disabled=True,
+				))
+				for mode_id, label, icon_name in group_items:
+					menu_items.append(ft.PopupMenuItem(
+						content=f"{'✓ ' if mode_id == cur_id else ''}{label}",
+						icon=icon_name,
+						on_click=lambda _, m=mode_id: open_mix_sections_dialog() if m == "mixed" else set_view_mode(m),
+					))
+			mode_picker = sr(ft.PopupMenuButton(
+				tooltip="Switch study mode",
+				content=mode_trigger,
+				items=menu_items,
+			), f"Study mode: {cur_label}. Open to switch study mode.", button=True)
+
 		outline_btn = t.icon_button(ft.Icons.TOC, "Outline & Pages", lambda _: toggle_drawer("outline"), color=t.PRIMARY if drawer_open[0] and drawer_tab[0] == "outline" else t.TEXT)
 		highlights_btn = ft.Row([
 			t.icon_button(ft.Icons.BOOKMARKS_OUTLINED, "Highlights & Notes", lambda _: toggle_drawer("highlights"), color=t.PRIMARY if drawer_open[0] and drawer_tab[0] == "highlights" else t.TEXT),
 			highlight_badge,
 		], spacing=0)
-		reload_btn = t.icon_button(ft.Icons.REFRESH, "Reload from disk", request_reload, color=t.MUTED)
+		overflow_menu = ft.PopupMenuButton(
+			icon=ft.Icons.MORE_VERT,
+			tooltip="More actions",
+			icon_color=t.TEXT,
+			items=[
+				ft.PopupMenuItem(
+					content="Find (Ctrl+F)",
+					icon=ft.Icons.SEARCH,
+					on_click=lambda _: toggle_search(force_open=True),
+				),
+				ft.PopupMenuItem(
+					content="Done editing" if edit_mode[0] else "Edit notes",
+					icon=ft.Icons.EDIT_NOTE,
+					on_click=_toggle_edit_from_menu,
+				),
+				ft.PopupMenuItem(
+					content="Export printable PDF",
+					icon=ft.Icons.PICTURE_AS_PDF_OUTLINED,
+					on_click=_export_pdf,
+				),
+				ft.PopupMenuItem(
+					content="Reload from disk",
+					icon=ft.Icons.REFRESH,
+					on_click=lambda _: request_reload(),
+				),
+			],
+		)
+		overflow_menu = sr(overflow_menu, "More actions: find, edit, export, reload", button=True)
 		save_btn = t.primary_button("Save", ft.Icons.SAVE, perform_save) if not narrow[0] else t.icon_button(ft.Icons.SAVE, "Save (Ctrl+S)", perform_save, color=t.PRIMARY)
 
 		if narrow[0]:
@@ -1730,13 +1892,13 @@ def build_view(
 				title_row.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", request_close, color=t.TEXT))
 			title_row.extend([
 				sr_heading(ft.Text(document.title, size=16, weight=ft.FontWeight.W_700, color=t.TEXT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True), level=1),
-				unsaved_pill,
+				save_chip,
 				save_btn,
 			])
 			header_actions_row.wrap = False
 			header_actions_row.scroll = ft.ScrollMode.AUTO
 			header_actions_row.spacing = 4
-			header_actions_row.controls = [mode_menu, pomodoro.pill, export_btn, find_btn, outline_btn, highlights_btn, reload_btn]
+			header_actions_row.controls = [mode_picker, pomodoro.pill, outline_btn, highlights_btn, overflow_menu]
 			header_host.spacing = 4
 			header_host.controls = [
 				ft.Row(title_row, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -1749,15 +1911,13 @@ def build_view(
 			controls.append(t.icon_button(ft.Icons.ARROW_BACK, "Back", request_close, color=t.TEXT))
 		controls.extend([
 			ft.Container(content=title_field, width=210),
-			unsaved_pill,
-			mode_menu,
+			save_chip,
+			mode_picker,
 			ft.Container(expand=True),
 			pomodoro.pill,
-			export_btn,
-			find_btn,
 			outline_btn,
 			highlights_btn,
-			reload_btn,
+			overflow_menu,
 			save_btn,
 		])
 		header_row.controls = controls
@@ -1821,11 +1981,7 @@ def build_view(
 			])
 		elif view_mode[0] in {"cloze", "cornell", "cards", "blurt", "feynman", "mixed"}:
 			if view_mode[0] != "cards":
-				items.extend([
-					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
-					font_label,
-					t.icon_button(ft.Icons.TEXT_INCREASE, "Larger text", lambda _: change_font(2)),
-				])
+				items.append(_font_size_control())
 			items.append(t.ghost_button(
 				t.PAPER_THEMES[paper_theme_key[0]]["label"],
 				ft.Icons.PALETTE_OUTLINED,
@@ -1895,9 +2051,7 @@ def build_view(
 					color_dd,
 					highlighter_btn,
 					ft.Container(width=6),
-					t.icon_button(ft.Icons.TEXT_DECREASE, "Smaller text", lambda _: change_font(-2)),
-					font_label,
-					t.icon_button(ft.Icons.TEXT_INCREASE, "Larger text", lambda _: change_font(2)),
+					_font_size_control(),
 					t.ghost_button(
 						t.PAPER_THEMES[paper_theme_key[0]]["label"],
 						ft.Icons.PALETTE_OUTLINED,
@@ -2061,7 +2215,7 @@ def build_view(
 									bgcolor=paper_cfg["note_bg"],
 									color=paper_cfg["text"],
 									border_color=accent,
-									focused_border_color=t.PRIMARY,
+									focused_border_color=paper_cfg["primary_fg"],
 									border_radius=8,
 									text_size=13,
 									label_style=ft.TextStyle(color=paper_cfg["muted"]),
@@ -2129,7 +2283,7 @@ def build_view(
 				border=ft.Border.all(1, t.LINE if edit_mode[0] else paper_cfg["border"]),
 				shadow=None if edit_mode[0] or is_dark_paper else ft.BoxShadow(
 					blur_radius=24,
-					color=t.alpha("#000000", 0.35),
+					color=t.alpha(t.BG, 0.35),
 					offset=ft.Offset(0, 8),
 				),
 			)
@@ -2155,7 +2309,7 @@ def build_view(
 
 	workspace_panel = ft.Container(
 		expand=True,
-		bgcolor="#0E1017",
+		bgcolor=t.BG,
 		padding=4 if narrow[0] else 12,
 		border_radius=16,
 		border=ft.Border.all(1, t.LINE),
@@ -2209,6 +2363,7 @@ def build_view(
 				on_refresh=render_content_only,
 				on_status=lambda msg: set_status(msg, update_now=True),
 				content_width=content_width,
+				on_exit=lambda: set_view_mode("study"),
 			)
 		elif view_mode[0] == "mixed":
 			workspace_panel.content = content_area
@@ -2219,6 +2374,7 @@ def build_view(
 				on_refresh=render_content_only,
 				on_status=lambda msg: set_status(msg, update_now=True),
 				content_width=content_width,
+				on_exit=lambda: set_view_mode("study"),
 			)
 		elif view_mode[0] == "blurt":
 			workspace_panel.content = content_area
@@ -2292,6 +2448,12 @@ def build_view(
 		if is_closed[0]:
 			return
 		key = str(event.key or "").lower()
+		if key == "escape" and _is_dialog_open():
+			try:
+				page.pop_dialog()
+			except Exception:
+				pass
+			return
 		if (event.ctrl or event.meta) and key == "s":
 			perform_save()
 			return

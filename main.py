@@ -518,11 +518,7 @@ def open_new_reviewer_dialog(
 
 	page.show_dialog(t.dialog_shell(
 		"New Reviewer",
-		ft.Container(
-			content=ft.Column(body_items, spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
-			width=dialog_w,
-			height=max(200, min(470, int((page.height or 720) * 0.72))),
-		),
+		t.modal_body(page, body_items, width=480, max_height=470, spacing=10),
 		[
 			t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 			t.primary_button("Create reviewer", ft.Icons.ADD, handle_create),
@@ -640,11 +636,7 @@ def _open_add_question_dialog(page: ft.Page, file_path: str, on_added):
 
 	page.show_dialog(t.dialog_shell(
 		"Add question",
-		ft.Container(
-			content=ft.Column([q_type, q_prompt, q_answer, opts_col, err], spacing=8, scroll=ft.ScrollMode.AUTO, tight=True),
-			width=t.dialog_content_width(page, 420),
-			height=max(200, min(400, int((page.height or 720) * 0.7))),
-		),
+		t.modal_body(page, [q_type, q_prompt, q_answer, opts_col, err], width=420, max_height=400, spacing=8),
 		[
 			t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 			t.primary_button("Save question", ft.Icons.CHECK, save_q),
@@ -899,6 +891,8 @@ def main(page: ft.Page):
 
 	status_text = ft.Text("Ready.", color=t.MUTED, size=13, expand=True)
 	search_field = t.text_field("Search courses, reviewers, quizzes...", dense=True)
+	_due_map: dict[int, int] = {}
+	db_error = [""]
 
 	sidebar_container = ft.Container(
 		width=248,
@@ -912,6 +906,8 @@ def main(page: ft.Page):
 	topbar_host = ft.Column([topbar_row], spacing=6)
 	filter_row = ft.Container()
 	stats_row = ft.Row(spacing=10, wrap=True)
+	study_strip = ft.ResponsiveRow(spacing=10, run_spacing=10, visible=False)
+	error_banner = ft.Container(visible=False)
 	grid_area = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO)
 	status_bar = ft.Container(
 		content=sr(ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=t.MUTED), status_text], spacing=8), "Status message", live_region=True),
@@ -928,9 +924,14 @@ def main(page: ft.Page):
 		except Exception:
 			pass
 
+	def _record_db_error(message: str):
+		db_error[0] = message
+		show_status(message)
+
 	def refresh_data():
+		db_error[0] = ""
 		courses_cache[:] = _fetch_courses()
-		materials_cache[:] = _fetch_materials(None, on_error=show_status)
+		materials_cache[:] = _fetch_materials(None, on_error=_record_db_error)
 		valid_course_ids = {c.id for c in courses_cache}
 		if selected_course_id[0] is not None and selected_course_id[0] not in valid_course_ids:
 			selected_course_id[0] = None
@@ -1173,6 +1174,7 @@ def main(page: ft.Page):
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.danger_button("Remove", ft.Icons.DELETE_OUTLINE, do_delete),
 			],
+			warning=True,
 		))
 
 	def handle_new_reviewer(_=None):
@@ -1240,11 +1242,7 @@ def main(page: ft.Page):
 
 		page.show_dialog(t.dialog_shell(
 			"New Quiz",
-			ft.Container(
-				content=ft.Column([title_field, course_dd, first_q, first_a, err], spacing=10, scroll=ft.ScrollMode.AUTO, tight=True),
-				width=t.dialog_content_width(page, 420),
-				height=max(200, min(400, int((page.height or 720) * 0.7))),
-			),
+			t.modal_body(page, [title_field, course_dd, first_q, first_a, err], width=420, max_height=400, spacing=10),
 			[
 				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
 				t.primary_button("Create quiz", ft.Icons.ADD, create_quiz),
@@ -1977,13 +1975,13 @@ def main(page: ft.Page):
 						expand=True,
 					),
 					t.pill(str(counts.get(course.id, 0)), t.PRIMARY if is_sel else t.MUTED),
-					ft.IconButton(
+					sr(ft.IconButton(
 						ft.Icons.SHUFFLE,
-						icon_size=15,
+						icon_size=16,
 						tooltip=f"Mixed Review — {course.name}",
 						icon_color=t.PRIMARY,
 						on_click=lambda _, c=course: ((page.pop_dialog() if in_sheet else None), open_course_mixed_view(c.id, c.name)),
-					),
+					), f"Mixed Review — {course.name}", button=True, tooltip=f"Mixed Review — {course.name}"),
 				]
 				if can_del:
 					row_controls.append(
@@ -2077,6 +2075,125 @@ def main(page: ft.Page):
 			expand=expand,
 		)
 
+	def _strip_card(icon, label, detail, on_click, tone="primary", tooltip=None):
+		pal = t.palette("dark")
+		fg = pal[f"{tone}_fg"]
+		return ft.Container(
+			content=sr(ft.Row([
+				ft.Container(
+					content=ft.Icon(icon, size=18, color=fg),
+					width=34,
+					height=34,
+					border_radius=10,
+					bgcolor=pal[f"{tone}_bg"],
+					alignment=ft.Alignment(0, 0),
+				),
+				ft.Column([
+					ft.Text(label, size=13, weight=ft.FontWeight.W_700, color=pal["text_primary"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+					ft.Text(detail, size=11, color=pal["text_muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+				], spacing=1, expand=True),
+				ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18, color=pal["text_muted"]),
+			], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER), label, button=True),
+			col={"xs": 12, "md": 4},
+			padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+			bgcolor=pal["bg_surface"],
+			border_radius=12,
+			border=ft.Border.all(1, pal["border_subtle"]),
+			ink=True,
+			tooltip=tooltip or label,
+			on_click=on_click,
+		)
+
+	def render_study_strip():
+		cards: list[ft.Control] = []
+		try:
+			sess = database.get_latest_incomplete_interleaved_session()
+		except Exception:
+			sess = None
+		if sess:
+			total = len(sess.get("queue") or [])
+			pos = min(int(sess.get("cursor") or 0) + 1, total)
+			scope_label = "Course" if sess.get("scope_type") == "course" else "Reviewer"
+
+			def resume_mixed(_=None, s=sess):
+				if s.get("scope_type") == "course" and s.get("scope_ids"):
+					cid = int(s["scope_ids"][0])
+					open_course_mixed_view(cid, course_name_map().get(cid, "Course"))
+					return
+				ids = s.get("scope_ids") or []
+				mid = ids[0] if ids else None
+				if mid is None:
+					queue = s.get("queue") or []
+					mid = queue[0].get("material_id") if queue else None
+				if mid is None:
+					show_status("The mixed review source is no longer in the library.")
+					return
+				try:
+					row = database.get_material(int(mid))
+				except Exception:
+					row = None
+				if not row:
+					show_status("The mixed review source is no longer in the library.")
+					return
+				open_reviewer_view(str(row[4] or ""), material_id=int(mid), initial_mode="mixed")
+
+			cards.append(_strip_card(
+				ft.Icons.SHUFFLE,
+				"Resume Mixed Review",
+				f"{pos} / {total} items · {scope_label}",
+				resume_mixed,
+				"primary",
+				tooltip="Resume the latest incomplete mixed review",
+			))
+		try:
+			due = database.get_due_cards_overview()
+		except Exception:
+			due = {"due": 0, "by_material": {}, "first_material_id": None}
+		if due.get("due"):
+			first_mid = due.get("first_material_id")
+
+			def start_due(_=None, mid=first_mid):
+				if mid is None:
+					return
+				try:
+					row = database.get_material(int(mid))
+				except Exception:
+					row = None
+				if not row:
+					show_status("That reviewer is no longer in the library.")
+					return
+				open_reviewer_view(str(row[4] or ""), material_id=int(mid), initial_mode="cards")
+
+			cards.append(_strip_card(
+				ft.Icons.STYLE_OUTLINED,
+				f"Due Today: {due['due']} card(s)",
+				f"{len(due.get('by_material') or {})} reviewer(s) ready to review",
+				start_due,
+				"success",
+				tooltip="Start due flashcards",
+			))
+		try:
+			weak = (database.get_analytics_snapshot().get("weak_sections") or [None])[0]
+		except Exception:
+			weak = None
+		if weak:
+			pct = round(float(weak.get("score") or 0))
+			mat_title = str(weak.get("material_title") or "Reviewer")
+
+			def open_weak(_=None, w=weak):
+				open_mixed_source(int(w["material_id"]), str(w.get("section_id") or ""))
+
+			cards.append(_strip_card(
+				ft.Icons.TRACK_CHANGES,
+				"Weakest Section",
+				f"{mat_title} · {pct}% recall",
+				open_weak,
+				"warn",
+				tooltip="Jump to the weakest section",
+			))
+		study_strip.controls = cards
+		study_strip.visible = bool(cards)
+
 	chip_controls: dict[str, ft.Container] = {}
 	_filter_defs = [("all", "All"), ("docs", "Reviewers & PDFs"), ("quizzes", "Quizzes")]
 
@@ -2126,31 +2243,36 @@ def main(page: ft.Page):
 	def _build_material_card(item: MaterialItem, cmap: dict[int, str]) -> ft.Container:
 		is_quiz = _is_quiz_material(item)
 		badge_text, badge_color = _file_badge_label(item)
+		badge_tone = "success" if badge_text == "QUIZ" else ("primary" if badge_text in {"PDF", "REVX"} else "muted")
 		src = Path(item.file_path) if item.file_path else None
 		rev_path = resolve_reviewer_path(item.file_path, REVIEWERS_DIR) if item.file_path else None
 		missing = not ((src and src.exists()) or (rev_path and rev_path.exists()))
 
-		pills: list[ft.Control] = [t.pill(badge_text, badge_color)]
+		chips: list[ft.Control] = [t.status_pill(badge_text, badge_tone)]
 		if selected_course_id[0] is None and item.course_id is not None and item.course_id in cmap:
-			pills.append(t.pill(cmap[item.course_id], t.MUTED))
+			chips.append(t.status_pill(cmap[item.course_id], "muted"))
 		if missing:
-			pills.append(t.pill("Missing file", t.DANGER))
-		elif not is_quiz:
-			prog = _safe_progress(item.id)
-			last_mode = str(prog.get("last_mode") or "").strip()
-			last_page = prog.get("last_page")
-			if last_mode:
-				lbl = f"Resume: {last_mode.title()}"
-				if last_page and last_mode == "page":
-					lbl += f" p.{last_page}"
-				pills.append(t.pill(lbl, t.MUTED))
+			chips.append(t.status_pill("Missing file", "danger", icon=ft.Icons.LINK_OFF))
+		else:
+			if not is_quiz:
+				due_n = _due_map.get(item.id or -1, 0)
+				if due_n:
+					chips.append(t.status_pill(f"{due_n} due", "success"))
+				prog = _safe_progress(item.id)
+				last_mode = str(prog.get("last_mode") or "").strip()
+				last_page = prog.get("last_page")
+				if last_mode:
+					lbl = f"Resume: {last_mode.title()}"
+					if last_page and last_mode == "page":
+						lbl += f" p.{last_page}"
+					chips.append(t.status_pill(lbl, "muted"))
 
-		actions: list[ft.Control] = []
+		menu_items: list[ft.PopupMenuItem] = []
 		if not is_quiz and not missing:
-			actions.append(t.icon_button(
-				ft.Icons.PICTURE_AS_PDF_OUTLINED,
-				"Export printable study PDF",
-				lambda _, fp=item.file_path, cid=item.course_id: open_quick_pdf_export(
+			menu_items.append(ft.PopupMenuItem(
+				content="Export printable study PDF",
+				icon=ft.Icons.PICTURE_AS_PDF_OUTLINED,
+				on_click=lambda _, fp=item.file_path, cid=item.course_id: open_quick_pdf_export(
 					page,
 					fp,
 					REVIEWERS_DIR,
@@ -2158,22 +2280,26 @@ def main(page: ft.Page):
 					course_id=cid,
 					on_status=show_status,
 				),
-				color=t.TEXT,
 			))
 		if not missing:
-			actions.append(t.icon_button(
-				ft.Icons.SHARE_OUTLINED,
-				"Create share file for another learner",
-				lambda _, m=item: share_material(m),
-				color=t.TEXT,
+			menu_items.append(ft.PopupMenuItem(
+				content="Create share file",
+				icon=ft.Icons.SHARE_OUTLINED,
+				on_click=lambda _, m=item: share_material(m),
 			))
 		if _can_delete_material() and item.id is not None:
-			actions.append(t.icon_button(
-				ft.Icons.DELETE_OUTLINE,
-				"Remove from library",
-				lambda _, m=item: confirm_delete_material(m),
-				color=t.DANGER,
+			menu_items.append(ft.PopupMenuItem(
+				content="Remove from library",
+				icon=ft.Icons.DELETE_OUTLINE,
+				on_click=lambda _, m=item: confirm_delete_material(m),
 			))
+		overflow = ft.PopupMenuButton(
+			icon=ft.Icons.MORE_HORIZ,
+			tooltip=f"More actions for {item.title}",
+			icon_color=t.MUTED,
+			items=menu_items,
+		)
+		overflow = sr(overflow, f"More actions for {item.title}", button=True)
 
 		icon_name = ft.Icons.QUIZ_OUTLINED if is_quiz else (
 			ft.Icons.PICTURE_AS_PDF if badge_text == "PDF" else ft.Icons.DESCRIPTION_OUTLINED
@@ -2187,29 +2313,21 @@ def main(page: ft.Page):
 						border_radius=10,
 						bgcolor=t.alpha(badge_color, 0.14),
 					),
-					ft.Column([
-						ft.Text(
-							item.title,
-							size=14,
-							weight=ft.FontWeight.W_700,
-							color=t.TEXT,
-							max_lines=2,
-							overflow=ft.TextOverflow.ELLIPSIS,
-						),
-						ft.Text(
-							Path(item.file_path).name if item.file_path else "No path linked",
-							size=11,
-							color=t.MUTED,
-							max_lines=1,
-							overflow=ft.TextOverflow.ELLIPSIS,
-						),
-					], spacing=2, expand=True),
-				], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START),
-				ft.Row(pills, spacing=5, wrap=True),
+					ft.Text(
+						item.title,
+						size=14,
+						weight=ft.FontWeight.W_700,
+						color=t.TEXT,
+						max_lines=1,
+						overflow=ft.TextOverflow.ELLIPSIS,
+						expand=True,
+					),
+				], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Row(chips, spacing=5, wrap=True),
 				ft.Row([
 					t.secondary_button("Open", ft.Icons.OPEN_IN_NEW, lambda _, m=item: open_material(m)),
 					ft.Container(expand=True),
-					*actions,
+					overflow,
 				], spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			], spacing=10),
 			expand=True,
@@ -2264,20 +2382,40 @@ def main(page: ft.Page):
 		last_cols[0] = cols
 		items = _filtered_materials()
 		cmap = course_name_map()
+		nonlocal _due_map
+		try:
+			_due_map = database.get_due_cards_overview().get("by_material") or {}
+		except Exception:
+			_due_map = {}
 		grid_area.controls.clear()
 
 		if not items:
-			heading = "No matching items" if search_query[0].strip() else "This space is empty"
-			sub = (
-				"Try clearing the search query or switching filters."
-				if search_query[0].strip()
-				else "Create a reviewer from a strategy template, import a PDF, reviewer, or quiz, or build a quiz."
-			)
+			searching = bool(search_query[0].strip())
+			if searching:
+				heading = "No matching items"
+				sub = "Try clearing the search query or switching filters."
+				def clear_search(_=None):
+					search_field.value = ""
+					search_query[0] = ""
+					render_grid_only()
+				action = t.secondary_button("Clear search", ft.Icons.CLEAR, clear_search)
+				helper = None
+			elif type_filter[0] != "all":
+				heading = "No items match this filter"
+				sub = "Switch back to All to see everything in this space."
+				action = t.secondary_button("Show all", ft.Icons.FILTER_ALT_OFF, lambda _: (type_filter.__setitem__(0, "all"), render_grid_only()))
+				helper = None
+			else:
+				heading = "This space is empty"
+				sub = "Import a PDF or reviewer, or start a new quiz or reviewer."
+				action = t.primary_button("Import PDF", ft.Icons.UPLOAD_FILE, open_import_dialog)
+				helper = "Works offline. Imported files stay on this device."
 			grid_area.controls.append(t.empty_state(
 				ft.Icons.AUTO_STORIES,
 				heading,
 				sub,
-				action=t.primary_button("New Reviewer", ft.Icons.ADD, handle_new_reviewer),
+				action=action,
+				helper=helper,
 			))
 		else:
 			cards = [_build_material_card(item, cmap) for item in items]
@@ -2311,7 +2449,7 @@ def main(page: ft.Page):
 				t.icon_button(ft.Icons.UPLOAD_FILE, "Import file", open_import_dialog, color=t.TEXT),
 				t.icon_button(ft.Icons.QUIZ_OUTLINED, "New quiz", open_new_quiz_dialog, color=t.TEXT),
 				*(
-					[t.icon_button(ft.Icons.SHUFFLE, "Mixed Review", lambda _: open_course_mixed_view(active_course.id, active_course.name), color=t.PRIMARY)]
+					[sr(t.icon_button(ft.Icons.SHUFFLE, f"Mixed Review — {active_course.name}", lambda _: open_course_mixed_view(active_course.id, active_course.name), color=t.PRIMARY), f"Mixed Review — {active_course.name}", button=True, tooltip=f"Mixed Review — {active_course.name}")]
 					if active_course is not None
 					else []
 				),
@@ -2322,10 +2460,11 @@ def main(page: ft.Page):
 			topbar_row.controls = [
 				sr_heading(ft.Text(active_title, size=20, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), level=1),
 				*(
-					[t.secondary_button("Mixed Review", ft.Icons.SHUFFLE, lambda _: open_course_mixed_view(active_course.id, active_course.name))]
+					[t.tonal_button("Mixed Review", ft.Icons.SHUFFLE, lambda _: open_course_mixed_view(active_course.id, active_course.name), tooltip=f"Mixed Review — {active_course.name}")]
 					if active_course is not None
 					else []
 				),
+				ft.Container(width=8),
 				t.ghost_button("Backup", ft.Icons.BACKUP_OUTLINED, open_backup_dialog),
 				t.ghost_button("Import", ft.Icons.UPLOAD_FILE, open_import_dialog),
 				t.secondary_button("New Quiz", ft.Icons.QUIZ_OUTLINED, open_new_quiz_dialog),
@@ -2341,7 +2480,26 @@ def main(page: ft.Page):
 			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, expand=None if narrow[0] else True),
 			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=None if narrow[0] else True),
 		]
+		if db_error[0]:
+			pal = t.palette("dark")
+			error_banner.content = ft.Row([
+				ft.Icon(ft.Icons.ERROR_OUTLINE, size=16, color=pal["danger_fg"]),
+				ft.Text(db_error[0], size=12, color=pal["danger_fg"], expand=True),
+				ft.TextButton(
+					"Retry",
+					on_click=lambda _: (refresh_data(), render_library()),
+					style=ft.ButtonStyle(color=pal["danger_fg"]),
+				),
+			], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+			error_banner.padding = ft.Padding.symmetric(horizontal=12, vertical=6)
+			error_banner.border_radius = 10
+			error_banner.bgcolor = pal["danger_bg"]
+			error_banner.border = ft.Border.all(1, pal["danger_fg"])
+			error_banner.visible = True
+		else:
+			error_banner.visible = False
 		_build_filter_row()
+		render_study_strip()
 		render_grid_only()
 		page.update()
 
@@ -2370,8 +2528,10 @@ def main(page: ft.Page):
 				border_radius=14,
 				border=ft.Border.all(1, t.LINE),
 			),
+			error_banner,
 			stats_row,
 			filter_row,
+			study_strip,
 			grid_area,
 			status_bar,
 		],

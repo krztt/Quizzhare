@@ -51,7 +51,28 @@ from components.comprehension_helpers import (
 	find_term_spans,
 	heading_to_question,
 )
-from components.voice_input import OfflineVoiceRecorder, voice_availability
+from components.voice_input import (
+	MAX_RECORD_SECONDS,
+	OfflineVoiceRecorder,
+	voice_availability,
+)
+from components.ui import StudySessionShell, StatusBadge
+
+_RATING_TONES = {"again": "danger", "hard": "warn", "good": "success", "easy": "primary"}
+
+
+def _notify_undo(page, message: str, undo_cb) -> None:
+	"""Non-blocking undo snackbar for card actions."""
+	try:
+		page.show_dialog(ft.SnackBar(
+			content=ft.Text(message, size=13, color=t.TEXT),
+			action="Undo",
+			on_action=undo_cb,
+			duration=4500,
+			bgcolor=t.RAISED,
+		))
+	except Exception:
+		pass
 
 _MASTERY_COLORS = {
 	"New": t.MUTED,
@@ -578,6 +599,80 @@ def _append_wrapped_words(target: list[ft.Control], text: str, font_size: int, c
 		target.append(ft.Text(token, size=font_size, color=color))
 
 
+_CLOZE_TRAILING_PUNCT = ".,;:!?)]}\"'\u201d\u2019"
+
+
+def _blank_segment_end(line: str, end: int, next_start: int | None) -> int:
+	"""Keep punctuation attached to a cloze blank so it never drifts away."""
+	limit = len(line) if next_start is None else min(len(line), next_start)
+	seg_end = end
+	while seg_end < limit and line[seg_end] in _CLOZE_TRAILING_PUNCT:
+		seg_end += 1
+	return seg_end
+
+
+def _start_voice_tick(controller) -> None:
+	"""Tick the live recording timer and pulsing dot while capture runs."""
+	existing = getattr(controller, "_voice_tick_task", None)
+	if existing is not None and not existing.done():
+		return
+
+	async def _tick():
+		while not controller._disposed and controller._recorder.is_recording:
+			started = getattr(controller, "_record_started", None)
+			if started is not None:
+				elapsed = max(0.0, time.monotonic() - started)
+				remaining = max(0.0, MAX_RECORD_SECONDS - elapsed)
+				timer_text = getattr(controller, "_voice_timer_text", None)
+				if timer_text is not None:
+					timer_text.value = (
+						f"{int(elapsed) // 60}:{int(elapsed) % 60:02d} recording"
+						f" \u00b7 {int(remaining) // 60}:{int(remaining) % 60:02d} left"
+					)
+					try:
+						timer_text.update()
+					except Exception:
+						pass
+				pulse = getattr(controller, "_voice_pulse", None)
+				if pulse is not None:
+					pulse.opacity = 0.35 if pulse.opacity == 1.0 else 1.0
+					try:
+						pulse.update()
+					except Exception:
+						pass
+			await asyncio.sleep(0.5)
+
+	try:
+		controller._voice_tick_task = controller.page.run_task(_tick)
+	except Exception:
+		controller._voice_tick_task = None
+
+
+def _recording_indicator(controller) -> ft.Row:
+	"""Pulsing dot plus live elapsed and remaining-cap readout."""
+	pulse = ft.Container(
+		width=9,
+		height=9,
+		border_radius=5,
+		bgcolor=t.DANGER,
+		opacity=1.0,
+	)
+	timer_text = ft.Text(
+		"0:00 recording",
+		size=12,
+		color=t.DANGER,
+		weight=ft.FontWeight.W_600,
+	)
+	controller._voice_pulse = pulse
+	controller._voice_timer_text = timer_text
+	return ft.Row([
+		pulse,
+		ft.Text("Listening offline", size=12, color=t.DANGER, weight=ft.FontWeight.W_600),
+		ft.Text("\u00b7", size=12, color=t.MUTED),
+		timer_text,
+	], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+
 class ClozeController:
 	def __init__(self):
 		self.revealed_ids: set[str] = set()
@@ -601,11 +696,12 @@ class ClozeController:
 		on_status,
 		content_width: int = 1020,
 	) -> list[ft.Control]:
+		paper_cfg = t.for_paper(paper_cfg)
 		is_dark = paper_cfg["dark"]
-		primary_fg = paper_cfg.get("primary_fg", t.PRIMARY)
-		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
-		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
-		warn_fg = paper_cfg.get("warn_fg", t.WARN)
+		primary_fg = paper_cfg["primary_fg"]
+		success_fg = paper_cfg["success_fg"]
+		danger_fg = paper_cfg["danger_fg"]
+		warn_fg = paper_cfg["warn_fg"]
 		card_width = min(CLOZE_CONTENT_WIDTH, max(280, content_width))
 		blank_items: list[tuple[DocumentSection, str, HighlightEntry]] = []
 		for sec in sections:
@@ -660,20 +756,20 @@ class ClozeController:
 
 		toolbar = ft.Container(
 			content=ft.Row([
-				ft.Icon(ft.Icons.PSYCHOLOGY_OUTLINED, size=18, color=t.PRIMARY),
-				ft.Text("Cloze Active Recall", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
-				t.pill(f"Got it {got_count}/{total_blanks}", t.SUCCESS if got_count else t.MUTED),
-				t.pill(f"Missed {miss_count}", t.DANGER if miss_count else t.MUTED),
+				ft.Icon(ft.Icons.PSYCHOLOGY_OUTLINED, size=18, color=primary_fg),
+				ft.Text("Cloze Active Recall", size=13, weight=ft.FontWeight.W_600, color=paper_cfg["text"]),
+				StatusBadge(f"Got it {got_count}/{total_blanks}", "success" if got_count else "muted", paper_cfg=paper_cfg),
+				StatusBadge(f"Missed {miss_count}", "danger" if miss_count else "muted", paper_cfg=paper_cfg),
 				ft.Switch(label="Note hints", value=self.show_hints, on_change=toggle_hints),
 				ft.Switch(label="Mix sections", value=self.mix_sections, on_change=toggle_mix),
-				t.ghost_button("Reveal all", ft.Icons.VISIBILITY, reveal_all, disabled=total_blanks == 0),
-				t.ghost_button("Reset", ft.Icons.VISIBILITY_OFF, hide_reset, disabled=total_blanks == 0),
-				t.ghost_button("Edit highlights", ft.Icons.HIGHLIGHT_ALT, lambda _: on_switch_study()),
+				t.ghost_button("Reveal all", ft.Icons.VISIBILITY, reveal_all, disabled=total_blanks == 0, paper_cfg=paper_cfg),
+				t.ghost_button("Reset", ft.Icons.VISIBILITY_OFF, hide_reset, disabled=total_blanks == 0, paper_cfg=paper_cfg),
+				t.ghost_button("Edit highlights", ft.Icons.HIGHLIGHT_ALT, lambda _: on_switch_study(), paper_cfg=paper_cfg),
 			], spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
-			bgcolor=t.PANEL,
+			bgcolor=paper_cfg["bg_surface"],
 			border_radius=12,
-			border=ft.Border.all(1, t.LINE),
+			border=ft.Border.all(1, paper_cfg["border_subtle"]),
 			width=min(CLOZE_CONTENT_WIDTH, content_width),
 		)
 
@@ -718,9 +814,11 @@ class ClozeController:
 					row_items: list[ft.Control] = []
 					grade_bars: list[ft.Control] = []
 					cursor = 0
-					for p_entry in partials:
+					for p_idx, p_entry in enumerate(partials):
 						if p_entry.start < cursor:
 							continue
+						next_start = partials[p_idx + 1].start if p_idx + 1 < len(partials) else None
+						seg_end = _blank_segment_end(line, p_entry.end, next_start)
 						if p_entry.start > cursor:
 							_append_wrapped_words(row_items, line[cursor:p_entry.start], font_size, paper_cfg["text"])
 						accent = t.HIGHLIGHT_PALETTE.get(p_entry.color, t.HIGHLIGHT_PALETTE["yellow"])[2]
@@ -728,7 +826,7 @@ class ClozeController:
 						is_rev = p_entry.id in self.revealed_ids
 						if is_rev:
 							row_items.append(ft.Container(
-								content=ft.Text(line[p_entry.start:p_entry.end], size=font_size, weight=ft.FontWeight.W_700, color=paper_cfg["text"]),
+								content=ft.Text(line[p_entry.start:seg_end], size=font_size, weight=ft.FontWeight.W_700, color=paper_cfg["text"]),
 								padding=ft.Padding.symmetric(horizontal=6, vertical=1),
 								border_radius=6,
 								bgcolor=bg_hi,
@@ -739,7 +837,7 @@ class ClozeController:
 							mask_len = max(5, min(14, len(line[p_entry.start:p_entry.end].strip())))
 							hint_suffix = f" ({p_entry.note.strip()[:22]})" if self.show_hints and p_entry.note.strip() else ""
 							row_items.append(ft.Container(
-								content=ft.Text(f"{'•' * mask_len}{hint_suffix}", size=max(12, font_size - 1), weight=ft.FontWeight.W_600, color=warn_fg),
+								content=ft.Text(f"{'•' * mask_len}{line[p_entry.end:seg_end]}{hint_suffix}", size=max(12, font_size - 1), weight=ft.FontWeight.W_600, color=warn_fg),
 								padding=ft.Padding.symmetric(horizontal=8, vertical=2),
 								border_radius=6,
 								bgcolor=t.alpha(accent, 0.16 if is_dark else 0.22),
@@ -748,7 +846,7 @@ class ClozeController:
 								ink=True,
 								on_click=lambda _, eid=p_entry.id: (self.revealed_ids.add(eid), on_refresh()),
 							))
-						cursor = p_entry.end
+						cursor = seg_end
 					if cursor < len(line):
 						_append_wrapped_words(row_items, line[cursor:], font_size, paper_cfg["text"])
 					sec_lines.append(ft.Row(row_items, wrap=True, spacing=0, run_spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER))
@@ -791,13 +889,11 @@ class ClozeController:
 				else:
 					sec_lines.append(ft.Text(line, size=font_size, color=paper_cfg["muted"], style=ft.TextStyle(height=1.5)))
 
-			card = ft.Container(
-				content=ft.Column(sec_lines, spacing=10),
-				width=card_width,
+			card = t.card_surface(
+				ft.Column(sec_lines, spacing=10),
+				paper_cfg,
 				padding=16 if narrow else 26,
-				bgcolor=paper_cfg["bg"],
-				border_radius=14,
-				border=ft.Border.all(1, paper_cfg["border"]),
+				width=card_width,
 			)
 			controls.append(card)
 
@@ -814,11 +910,12 @@ class ClozeController:
 		card_width: int,
 		on_refresh,
 	) -> ft.Container:
+		paper_cfg = t.for_paper(paper_cfg)
 		is_dark = paper_cfg["dark"]
 		pal = t.HIGHLIGHT_PALETTE.get(entry.color, t.HIGHLIGHT_PALETTE["yellow"])
 		accent = pal[2]
 		bg_hi = pal[1 if is_dark else 0]
-		warn_fg = paper_cfg.get("warn_fg", t.WARN)
+		warn_fg = paper_cfg["warn_fg"]
 		is_rev = entry.id in self.revealed_ids
 		line_controls: list[ft.Control] = []
 		if entry.is_full_line:
@@ -841,11 +938,12 @@ class ClozeController:
 				), label=f"Reveal hidden line from {section.heading}", button=True))
 		else:
 			row_items: list[ft.Control] = []
+			seg_end = _blank_segment_end(line, entry.end, None)
 			if entry.start and entry.start > 0:
 				_append_wrapped_words(row_items, line[:entry.start], font_size, paper_cfg["text"])
 			if is_rev:
 				row_items.append(ft.Container(
-					content=ft.Text(line[entry.start:entry.end], size=font_size, weight=ft.FontWeight.W_700, color=paper_cfg["text"]),
+					content=ft.Text(line[entry.start:seg_end], size=font_size, weight=ft.FontWeight.W_700, color=paper_cfg["text"]),
 					padding=ft.Padding.symmetric(horizontal=6, vertical=1),
 					border_radius=6,
 					bgcolor=bg_hi,
@@ -856,7 +954,7 @@ class ClozeController:
 				mask_len = max(5, min(14, len(answer)))
 				hint_suffix = f" ({entry.note.strip()[:22]})" if self.show_hints and entry.note.strip() else ""
 				row_items.append(sr(ft.Container(
-					content=ft.Text(f"{'•' * mask_len}{hint_suffix}", size=max(12, font_size - 1), weight=ft.FontWeight.W_600, color=warn_fg),
+					content=ft.Text(f"{'•' * mask_len}{line[entry.end:seg_end]}{hint_suffix}", size=max(12, font_size - 1), weight=ft.FontWeight.W_600, color=warn_fg),
 					padding=ft.Padding.symmetric(horizontal=8, vertical=2),
 					border_radius=6,
 					bgcolor=t.alpha(accent, 0.16 if is_dark else 0.22),
@@ -865,8 +963,8 @@ class ClozeController:
 					ink=True,
 					on_click=lambda _, eid=entry.id: (self.revealed_ids.add(eid), on_refresh()),
 				), label=f"Reveal blank in {section.heading}: {mask_len} letters", button=True))
-			if entry.end < len(line):
-				_append_wrapped_words(row_items, line[entry.end:], font_size, paper_cfg["text"])
+			if seg_end < len(line):
+				_append_wrapped_words(row_items, line[seg_end:], font_size, paper_cfg["text"])
 			line_controls.append(ft.Row(
 				row_items,
 				wrap=True,
@@ -880,21 +978,20 @@ class ClozeController:
 		]
 		if is_rev:
 			children.append(self._grade_controls(entry, accent, paper_cfg, on_refresh))
-		return ft.Container(
-			content=ft.Column(children, spacing=8),
-			width=card_width,
+		return t.card_surface(
+			ft.Column(children, spacing=8),
+			paper_cfg,
 			padding=14 if narrow else 16,
-			bgcolor=paper_cfg["bg"],
-			border_radius=12,
-			border=ft.Border.all(1, paper_cfg["border"]),
+			width=card_width,
+			radius=12,
 		)
 
 	def _grade_controls(self, entry: HighlightEntry, accent: str, paper_cfg: dict, on_refresh) -> ft.Container:
 		grade = self.grades.get(entry.id)
-		is_dark = paper_cfg["dark"]
-		success_fg = paper_cfg.get("success_fg", t.SUCCESS)
-		danger_fg = paper_cfg.get("danger_fg", t.DANGER)
-		graded_text = "#0E1226" if is_dark else "#FFFFFF"
+		paper_cfg = t.for_paper(paper_cfg)
+		success_fg = paper_cfg["success_fg"]
+		danger_fg = paper_cfg["danger_fg"]
+		graded_text = paper_cfg["bg_canvas"]
 
 		def grade_entry(passed: bool):
 			self.grades[entry.id] = passed
@@ -1300,6 +1397,12 @@ class FlashcardsController:
 			return
 		card = self.queue[self.queue_index]
 		prev = self.srs_map.get(card.id)
+		snapshot = {
+			"queue": list(self.queue),
+			"index": self.queue_index,
+			"srs": dict(prev) if prev else None,
+			"ratings": dict(self.session_ratings),
+		}
 		updated = srs_engine.review_card_state(prev, rating_key)
 		self.srs_map[card.id] = {
 			"state": updated["state_dict"],
@@ -1329,7 +1432,42 @@ class FlashcardsController:
 			self.queue.insert(insert_at, card)
 		self.queue_index += 1
 		self.show_back = False
-		on_status(f"Rated {srs_engine.RATING_LABELS[rating_key]} — next review in {updated['interval_label']}.")
+		rating_msg = f"Rated {srs_engine.RATING_LABELS[rating_key]} — next review in {updated['interval_label']}."
+		on_status(rating_msg)
+
+		def _undo(_=None):
+			self.queue = list(snapshot["queue"])
+			self.queue_index = snapshot["index"]
+			self.session_ratings = dict(snapshot["ratings"])
+			self.show_back = True
+			prev_srs = snapshot["srs"]
+			if prev_srs is None:
+				self.srs_map.pop(card.id, None)
+				if self.material_id is not None:
+					try:
+						reset_card_srs(self.material_id, card.id)
+					except Exception:
+						pass
+			else:
+				self.srs_map[card.id] = dict(prev_srs)
+				if self.material_id is not None:
+					try:
+						upsert_card_srs(
+							self.material_id,
+							card.id,
+							prev_srs.get("state") or {},
+							prev_srs.get("due_at"),
+							prev_srs.get("mastery") or "New",
+							int(prev_srs.get("reps") or 0),
+							int(prev_srs.get("lapses") or 0),
+							prev_srs.get("last_reviewed_at"),
+						)
+					except Exception:
+						pass
+			on_status("Rating undone.")
+			on_refresh()
+
+		_notify_undo(self.page, rating_msg, _undo)
 		on_refresh()
 
 	def open_card_editor(self, document: ParsedDocument, on_dirty, on_refresh, existing: Flashcard | None = None):
@@ -1476,8 +1614,10 @@ class FlashcardsController:
 		on_refresh,
 		on_status,
 		content_width: int = 1020,
+		on_exit=None,
 	) -> list[ft.Control]:
 		content_width = max(280, content_width)
+		paper_cfg = t.for_paper(paper_cfg)
 		self._load_srs()
 		all_cards = document.get_study_cards(include_highlights=self.include_highlights)
 		sig = self._card_sig(all_cards)
@@ -1512,15 +1652,15 @@ class FlashcardsController:
 		header_bar = ft.Container(
 			content=ft.Column([
 				ft.Row([
-					t.pill(f"Due {stats['due']}", t.PRIMARY),
-					t.pill(f"New {stats['new']}", t.MUTED),
-					t.pill(f"Learning {stats['learning']}", t.WARN),
-					t.pill(f"Reviewing {stats['reviewing']}", t.PRIMARY),
-					t.pill(f"Mastered {stats['mastered']}", t.SUCCESS),
-					t.pill(engine_label, t.MUTED),
-					t.primary_button("Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh)),
-					t.secondary_button("Manage", ft.Icons.EDIT_OUTLINED, lambda _: self.open_manage_dialog(document, on_dirty, on_refresh)),
-					t.icon_button(ft.Icons.RESTART_ALT, "Reset SRS progress", lambda _: self._confirm_reset_srs(document, on_refresh, on_status), color=t.MUTED),
+					StatusBadge(f"Due {stats['due']}", "primary", paper_cfg=paper_cfg),
+					StatusBadge(f"New {stats['new']}", "muted", paper_cfg=paper_cfg),
+					StatusBadge(f"Learning {stats['learning']}", "warn", paper_cfg=paper_cfg),
+					StatusBadge(f"Reviewing {stats['reviewing']}", "primary", paper_cfg=paper_cfg),
+					StatusBadge(f"Mastered {stats['mastered']}", "success", paper_cfg=paper_cfg),
+					StatusBadge(engine_label, "muted", paper_cfg=paper_cfg),
+					t.primary_button("Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
+					t.secondary_button("Manage", ft.Icons.EDIT_OUTLINED, lambda _: self.open_manage_dialog(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
+					t.icon_button(ft.Icons.RESTART_ALT, "Reset SRS progress", lambda _: self._confirm_reset_srs(document, on_refresh, on_status), color=paper_cfg["text_muted"], paper_cfg=paper_cfg),
 				], spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				ft.Row([
 					ft.Switch(label="Include highlights", value=self.include_highlights, on_change=toggle_highlights),
@@ -1528,16 +1668,16 @@ class FlashcardsController:
 					ft.Switch(label="Mix sections", value=self.mix_sections, on_change=toggle_mix_sections),
 					ft.Switch(label="Practice all (cram)", value=self.cram_all, on_change=toggle_cram),
 					*(
-						[ft.Text("Not in a course yet: progress stays in memory. Add it to a course in the library to save progress.", size=11, color=t.WARN)]
+						[ft.Text("Not in a course yet: progress stays in memory. Add it to a course in the library to save progress.", size=11, color=paper_cfg["warn_fg"])]
 						if self.material_id is None
 						else []
 					),
 				], spacing=12, wrap=True),
 			], spacing=6),
 			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
-			bgcolor=t.PANEL,
+			bgcolor=paper_cfg["bg_surface"],
 			border_radius=12,
-			border=ft.Border.all(1, t.LINE),
+			border=ft.Border.all(1, paper_cfg["border_subtle"]),
 			width=min(880, content_width),
 		)
 
@@ -1549,15 +1689,16 @@ class FlashcardsController:
 				"No flashcards yet",
 				"Create manual cards or highlight terms in Study mode to build your deck automatically.",
 				action=t.primary_button("Create first card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh)),
+				helper="Your deck stays on this device and works offline.",
 			))
 			return controls
 
 		if self.queue_index >= len(self.queue):
 			total_rated = sum(self.session_ratings.values())
-			summary_card = ft.Container(
-				content=ft.Column([
-					ft.Icon(ft.Icons.CHECK_CIRCLE_OUTLINE, size=48, color=t.SUCCESS),
-					ft.Text("All caught up!" if total_rated == 0 else "Session complete!", size=22, weight=ft.FontWeight.W_700, color=t.TEXT),
+			summary_card = t.card_surface(
+				ft.Column([
+					ft.Icon(ft.Icons.CHECK_CIRCLE_OUTLINE, size=48, color=paper_cfg["success_fg"]),
+					ft.Text("All caught up!" if total_rated == 0 else "Session complete!", size=22, weight=ft.FontWeight.W_700, color=paper_cfg["text_primary"]),
 					ft.Text(
 						f"Reviewed {total_rated} card(s) — Again: {self.session_ratings['again']}, "
 						f"Hard: {self.session_ratings['hard']}, Good: {self.session_ratings['good']}, "
@@ -1565,7 +1706,7 @@ class FlashcardsController:
 						if total_rated > 0
 						else "No cards are due right now. Practice the full deck anyway or add new cards.",
 						size=13,
-						color=t.MUTED,
+						color=paper_cfg["text_muted"],
 						text_align=ft.TextAlign.CENTER,
 					),
 					ft.Row([
@@ -1573,15 +1714,15 @@ class FlashcardsController:
 							"Practice all cards",
 							ft.Icons.REPLAY,
 							lambda _: (setattr(self, "cram_all", True), setattr(self, "session_ratings", {k: 0 for k in srs_engine.RATING_KEYS}), self._rebuild_queue(document), on_refresh()),
+							paper_cfg=paper_cfg,
 						),
-						t.secondary_button("Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh)),
+						t.secondary_button("Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
 					], spacing=10, alignment=ft.MainAxisAlignment.CENTER, wrap=True),
 				], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
-				padding=32,
-				bgcolor=t.PANEL,
-				border_radius=16,
-				border=ft.Border.all(1, t.LINE),
-				width=min(620, content_width),
+				paper_cfg,
+				padding=28,
+				radius=16,
+				width=min(640, t.CONTENT_MAX_WIDTH, content_width),
 			)
 			controls.append(summary_card)
 			return controls
@@ -1589,45 +1730,36 @@ class FlashcardsController:
 		card = self.queue[self.queue_index]
 		rec = self.srs_map.get(card.id)
 		m_label = srs_engine.mastery_label(rec)
-		paper_mastery_colors = {
-			"New": paper_cfg["muted"],
-			"Learning": paper_cfg.get("warn_fg", t.WARN),
-			"Reviewing": paper_cfg.get("primary_fg", t.PRIMARY),
-			"Mastered": paper_cfg.get("success_fg", t.SUCCESS),
-		}
-		m_color = paper_mastery_colors.get(m_label, paper_cfg["muted"])
+		mastery_tone = {"New": "muted", "Learning": "warn", "Reviewing": "primary", "Mastered": "success"}
 		progress_val = self.queue_index / max(1, len(self.queue))
 
 		meta_pills: list[ft.Control] = [
-			t.pill(
+			StatusBadge(
 				"BACK" if self.show_back else "FRONT",
-				paper_cfg.get("success_fg", t.SUCCESS) if self.show_back else paper_cfg.get("primary_fg", t.PRIMARY),
+				"success" if self.show_back else "primary",
+				paper_cfg=paper_cfg,
 			),
-			t.pill(m_label, m_color),
+			StatusBadge(m_label, mastery_tone.get(m_label, "muted"), paper_cfg=paper_cfg),
 		]
 		for tag in card.tags[:2]:
-			meta_pills.append(t.pill(tag, paper_cfg["muted"]))
+			meta_pills.append(StatusBadge(tag, "muted", paper_cfg=paper_cfg))
 
 		flashcard_face = ft.Container(
 			content=ft.Column([
-				ft.Row([
-					ft.Row(meta_pills, spacing=6, wrap=True),
-					ft.Container(expand=True),
-					ft.Text(f"{self.queue_index + 1} / {len(self.queue)}", size=12, color=paper_cfg["muted"], weight=ft.FontWeight.W_600),
-				]),
-				ft.Divider(color=paper_cfg["border"], height=12),
+				ft.Row(meta_pills, spacing=6, wrap=True),
+				ft.Divider(color=paper_cfg["border_subtle"], height=12),
 				ft.Container(
 					content=ft.Column([
 						ft.Text(
 							card.back if self.show_back else card.front,
 							size=19 if not narrow else 17,
 							weight=ft.FontWeight.W_600 if not self.show_back else ft.FontWeight.W_400,
-							color=paper_cfg["text"],
+							color=paper_cfg["text_primary"],
 							text_align=ft.TextAlign.CENTER,
 							selectable=True,
 						),
 						*(
-							[ft.Text("Tap card or press Space to reveal answer", size=12, color=paper_cfg["muted"])]
+							[ft.Text("Tap card or press Space to reveal answer", size=12, color=paper_cfg["text_muted"])]
 							if not self.show_back
 							else []
 						),
@@ -1637,11 +1769,8 @@ class FlashcardsController:
 					padding=12,
 				),
 			], spacing=8),
-			width=min(680, content_width),
-			padding=22 if not narrow else 16,
-			bgcolor=paper_cfg["bg"],
-			border_radius=18,
-			border=ft.Border.all(2, t.SUCCESS if self.show_back else paper_cfg["border"]),
+			padding=4,
+			border_radius=12,
 			ink=True,
 			on_click=lambda _: (setattr(self, "show_back", not self.show_back), on_refresh()),
 		)
@@ -1652,36 +1781,48 @@ class FlashcardsController:
 		)
 		flashcard_face = sr(flashcard_face, face_label, button=True)
 
-		progress_bar = ft.Container(
-			content=ft.ProgressBar(value=progress_val, color=t.PRIMARY, bgcolor=t.RAISED, bar_height=6),
-			width=min(680, content_width),
-			border_radius=6,
-		)
-
+		primary_action = None
+		rating_btns: list[ft.Control] = []
+		hints: list[tuple[str, str]] = [("Space", "flip"), ("1-4", "rate")]
 		if not self.show_back:
-			action_row: ft.Control = ft.Row([
-				t.primary_button("Show Answer (Space)", ft.Icons.FLIP, lambda _: (setattr(self, "show_back", True), on_refresh())),
-			], alignment=ft.MainAxisAlignment.CENTER)
+			primary_action = t.primary_button(
+				"Show Answer (Space)",
+				ft.Icons.FLIP,
+				lambda _: (setattr(self, "show_back", True), on_refresh()),
+				paper_cfg=paper_cfg,
+			)
 		else:
 			intervals = srs_engine.preview_intervals(rec)
-			rating_btns = []
 			for idx, key in enumerate(srs_engine.RATING_KEYS, start=1):
-				col = _RATING_COLORS[key]
+				tone = _RATING_TONES.get(key, "primary")
+				col = paper_cfg[f"{tone}_fg"]
 				rating_btns.append(sr(ft.Container(
 					content=ft.Column([
 						ft.Text(f"{srs_engine.RATING_LABELS[key]} ({idx})", size=13, weight=ft.FontWeight.W_700, color=col),
-						ft.Text(intervals[key], size=11, color=t.MUTED),
+						ft.Text(intervals[key], size=11, color=paper_cfg["text_muted"]),
 					], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
 					padding=ft.Padding.symmetric(horizontal=18, vertical=10),
 					border_radius=12,
-					bgcolor=t.alpha(col, 0.14),
+					bgcolor=paper_cfg[f"{tone}_bg"],
 					border=ft.Border.all(1.5, col),
 					ink=True,
 					on_click=lambda _, rk=key: self._rate_current(document, rk, on_refresh, on_status),
 				), label=f"Rate {srs_engine.RATING_LABELS[key]}. Next review in {intervals[key]}.", button=True))
-			action_row = ft.Row(rating_btns, spacing=10, alignment=ft.MainAxisAlignment.CENTER, wrap=True)
 
-		controls.extend([progress_bar, flashcard_face, action_row])
+		controls.append(StudySessionShell(
+			paper_cfg=paper_cfg,
+			progress_value=progress_val,
+			counter=f"{self.queue_index + 1} / {len(self.queue)}",
+			scope=m_label,
+			on_exit=on_exit,
+			exit_tooltip="Exit flashcards",
+			stage=flashcard_face,
+			primary_action=primary_action,
+			rating_buttons=rating_btns,
+			hints=hints,
+			narrow=narrow,
+			content_width=min(680, content_width),
+		))
 		return controls
 # ── Blurting Mode (Free Recall + Missing-Term Highlight + Offline Voice) ────
 class BlurtController:
@@ -1957,6 +2098,9 @@ class BlurtController:
 			if not self._recorder.is_recording:
 				ok, msg = self._recorder.start()
 				self.voice_note = msg
+				if ok:
+					self._record_started = time.monotonic()
+					_start_voice_tick(self)
 				on_status(msg)
 				on_refresh()
 				return
@@ -2033,15 +2177,13 @@ class BlurtController:
 			voice_controls.extend([
 				t.danger_button("Stop & transcribe", ft.Icons.STOP, start_or_stop_voice),
 				t.ghost_button("Discard", ft.Icons.DELETE_OUTLINE, cancel_voice),
-				ft.Row([
-					ft.Icon(ft.Icons.FIBER_MANUAL_RECORD, size=14, color=t.DANGER),
-					ft.Text("Listening offline...", size=12, color=t.DANGER, weight=ft.FontWeight.W_600),
-				], spacing=4, tight=True),
+				_recording_indicator(self),
 			])
 		elif self.is_transcribing:
 			voice_controls.append(ft.Row([
 				ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
-				ft.Text("Transcribing locally...", size=12, color=t.MUTED),
+				ft.Text("Transcribing locally\u2026", size=12, color=t.MUTED),
+				ft.Text("CPU decoding, audio is not saved.", size=11, color=t.MUTED),
 			], spacing=8, tight=True))
 		else:
 			voice_controls.append(
@@ -2507,6 +2649,9 @@ class FeynmanController:
 			if not self._recorder.is_recording:
 				ok, msg = self._recorder.start()
 				self.voice_note = msg
+				if ok:
+					self._record_started = time.monotonic()
+					_start_voice_tick(self)
 				on_status(msg)
 				on_refresh()
 				return
@@ -2586,15 +2731,13 @@ class FeynmanController:
 			voice_controls.extend([
 				t.danger_button("Stop & transcribe", ft.Icons.STOP, start_or_stop_voice),
 				t.ghost_button("Discard", ft.Icons.DELETE_OUTLINE, cancel_voice),
-				ft.Row([
-					ft.Icon(ft.Icons.FIBER_MANUAL_RECORD, size=14, color=t.DANGER),
-					ft.Text("Listening offline...", size=12, color=t.DANGER, weight=ft.FontWeight.W_600),
-				], spacing=4, tight=True),
+				_recording_indicator(self),
 			])
 		elif self.is_transcribing:
 			voice_controls.append(ft.Row([
 				ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
-				ft.Text("Transcribing locally...", size=12, color=t.MUTED),
+				ft.Text("Transcribing locally\u2026", size=12, color=t.MUTED),
+				ft.Text("CPU decoding, audio is not saved.", size=11, color=t.MUTED),
 			], spacing=8, tight=True))
 		else:
 			voice_controls.append(
@@ -3425,6 +3568,9 @@ class SQ3RController:
 				if not self._recorder.is_recording:
 					ok, msg = self._recorder.start()
 					self.voice_note = msg
+					if ok:
+						self._record_started = time.monotonic()
+						_start_voice_tick(self)
 					on_status(msg)
 					on_refresh()
 					return
@@ -3484,16 +3630,14 @@ class SQ3RController:
 				voice_controls.extend([
 					t.danger_button("Stop & transcribe", ft.Icons.STOP, start_or_stop_voice),
 					t.ghost_button("Discard", ft.Icons.DELETE_OUTLINE, cancel_voice),
-					ft.Row([
-						ft.Icon(ft.Icons.FIBER_MANUAL_RECORD, size=14, color=t.DANGER),
-						ft.Text("Listening offline...", size=12, color=t.DANGER, weight=ft.FontWeight.W_600),
-					], spacing=4, tight=True),
+					_recording_indicator(self),
 				])
 			elif self.is_transcribing:
 				voice_controls.append(ft.Row([
-					ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
-					ft.Text("Transcribing locally...", size=12, color=t.MUTED),
-				], spacing=8, tight=True))
+						ft.ProgressRing(width=16, height=16, stroke_width=2, color=t.PRIMARY),
+						ft.Text("Transcribing locally\u2026", size=12, color=t.MUTED),
+						ft.Text("CPU decoding, audio is not saved.", size=11, color=t.MUTED),
+					], spacing=8, tight=True))
 			else:
 				voice_controls.append(
 					t.secondary_button(
