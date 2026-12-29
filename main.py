@@ -873,6 +873,7 @@ def main(page: ft.Page):
 	database.init_db()
 
 	page.title = "Quizzhare"
+	t.load_saved_theme()
 	t.apply_theme(page)
 	page.padding = 12
 
@@ -904,13 +905,21 @@ def main(page: ft.Page):
 	topbar_row = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 	topbar_actions_row = ft.Row(spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 	topbar_host = ft.Column([topbar_row], spacing=6)
+	topbar_card = ft.Container(
+		content=topbar_host,
+		padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+		bgcolor=t.PANEL,
+		border_radius=14,
+		border=ft.Border.all(1, t.LINE),
+	)
 	filter_row = ft.Container()
 	stats_row = ft.Row(spacing=10, wrap=True)
 	study_strip = ft.ResponsiveRow(spacing=10, run_spacing=10, visible=False)
 	error_banner = ft.Container(visible=False)
 	grid_area = ft.Column(spacing=12, expand=True, scroll=ft.ScrollMode.AUTO)
+	status_icon = ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=t.MUTED)
 	status_bar = ft.Container(
-		content=sr(ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=t.MUTED), status_text], spacing=8), "Status message", live_region=True),
+		content=sr(ft.Row([status_icon, status_text], spacing=8), "Status message", live_region=True),
 		padding=ft.Padding.symmetric(horizontal=12, vertical=8),
 		bgcolor=t.PANEL,
 		border_radius=10,
@@ -2023,6 +2032,16 @@ def main(page: ft.Page):
 			ink=True,
 			on_click=lambda _: ((page.pop_dialog() if in_sheet else None), open_backup_dialog()),
 		))
+		nav_items.append(ft.Container(
+			content=sr(ft.Row([
+				ft.Icon(ft.Icons.PALETTE_OUTLINED, size=18, color=t.PRIMARY),
+				ft.Text("Appearance", size=13, color=t.TEXT, expand=True),
+			], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER), "Open Appearance settings dialog", button=True),
+			padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+			border_radius=10,
+			ink=True,
+			on_click=lambda _: ((page.pop_dialog() if in_sheet else None), open_appearance_dialog()),
+		))
 
 		header = ft.Row([
 			ft.Icon(ft.Icons.MENU_BOOK_ROUNDED, size=22, color=t.PRIMARY),
@@ -2076,7 +2095,7 @@ def main(page: ft.Page):
 		)
 
 	def _strip_card(icon, label, detail, on_click, tone="primary", tooltip=None):
-		pal = t.palette("dark")
+		pal = t.for_paper(None)
 		fg = pal[f"{tone}_fg"]
 		return ft.Container(
 			content=sr(ft.Row([
@@ -2428,6 +2447,153 @@ def main(page: ft.Page):
 				)
 		grid_area.update()
 
+	def refresh_theme_controls():
+		pal = t.for_paper(None)
+		page.bgcolor = pal["bg_canvas"]
+		sidebar_container.bgcolor = pal["bg_surface"]
+		sidebar_container.border = ft.Border.all(1, pal["border_subtle"])
+		topbar_card.bgcolor = pal["bg_surface"]
+		topbar_card.border = ft.Border.all(1, pal["border_subtle"])
+		status_bar.bgcolor = pal["bg_surface"]
+		status_bar.border = ft.Border.all(1, pal["border_subtle"])
+		status_text.color = pal["text_muted"]
+		status_icon.color = pal["text_muted"]
+		search_field.bgcolor = pal["bg_input"]
+		search_field.border_color = pal["border_subtle"]
+		search_field.focused_border_color = pal["primary_fg"]
+		search_field.color = pal["text_primary"]
+		search_field.label_style = ft.TextStyle(color=pal["text_muted"])
+		search_field.hint_style = ft.TextStyle(color=pal["text_muted"])
+		search_field.text_style = ft.TextStyle(color=pal["text_primary"])
+
+	def open_appearance_dialog():
+		current = t.current_appearance()
+		picked = {
+			"theme": current["ui_theme"],
+			"accent": current["ui_accent"],
+			"reader": current["reader_theme"],
+		}
+		preview_cards: dict[str, ft.Container] = {}
+		accent_dots: dict[str, ft.Container] = {}
+
+		def sync_cards():
+			for key, card in preview_cards.items():
+				selected = key == picked["theme"]
+				if selected:
+					border_color = t.ACCENT_PRESETS[picked["accent"]]["bright"]
+				else:
+					border_color = t.palette(key)["border_strong"]
+				card.border = ft.Border.all(2 if selected else 1, border_color)
+
+		def sync_dots():
+			for key, dot in accent_dots.items():
+				selected = key == picked["accent"]
+				dot.border = ft.Border.all(3 if selected else 1, t.TEXT if selected else t.LINE)
+				dot.content = ft.Icon(ft.Icons.CHECK, size=16, color=t.ink_on(t.ACCENT_PRESETS[key]["bright"])) if selected else None
+
+		def choose_theme(key: str):
+			picked["theme"] = key
+			sync_cards()
+			page.update()
+
+		def choose_accent(key: str):
+			picked["accent"] = key
+			sync_dots()
+			sync_cards()
+			page.update()
+
+		def build_preview_card(key: str, label: str):
+			pal = t.palette(key)
+			card = ft.Container(
+				content=ft.Column([
+					ft.Container(
+						content=ft.Row([
+							ft.Container(width=10, height=10, border_radius=5, bgcolor=pal["primary_fg"]),
+							ft.Container(width=34, height=6, border_radius=3, bgcolor=pal["text_muted"]),
+						], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+						padding=ft.Padding.symmetric(horizontal=8, vertical=7),
+						bgcolor=pal["bg_surface"],
+						border_radius=8,
+						border=ft.Border.all(1, pal["border_subtle"]),
+					),
+					ft.Text(label, size=12, weight=ft.FontWeight.W_600, color=pal["text_primary"]),
+				], spacing=6, tight=True),
+				padding=10,
+				border_radius=12,
+				bgcolor=pal["bg_canvas"],
+				border=ft.Border.all(1, pal["border_strong"]),
+				width=96,
+				ink=True,
+				on_click=lambda _, k=key: choose_theme(k),
+			)
+			preview_cards[key] = card
+			return sr(card, f"{label} app theme", button=True)
+
+		card_row = ft.Row([
+			build_preview_card(key, label)
+			for key, label in t.APP_THEMES.items()
+		], spacing=8, wrap=True)
+
+		for key, preset in t.ACCENT_PRESETS.items():
+			accent_dots[key] = ft.Container(
+				width=30,
+				height=30,
+				border_radius=15,
+				bgcolor=preset["bright"],
+				alignment=ft.Alignment(0, 0),
+				border=ft.Border.all(1, t.LINE),
+				ink=True,
+				on_click=lambda _, k=key: choose_accent(k),
+			)
+		dot_row = ft.Row([
+			sr(accent_dots[key], f"{preset['label']} accent", button=True)
+			for key, preset in t.ACCENT_PRESETS.items()
+		], spacing=8, wrap=True)
+
+		reader_dd = t.dropdown(
+			"Default reader theme",
+			value=picked["reader"],
+			options=[
+				ft.dropdown.Option(key, label)
+				for key, label in t.READER_THEMES.items()
+			],
+			width=t.dialog_content_width(page, 420),
+		)
+		sync_cards()
+		sync_dots()
+
+		def apply_appearance(_=None):
+			t.save_theme(
+				ui_theme=picked["theme"],
+				accent=picked["accent"],
+				reader=reader_dd.value or picked["reader"],
+			)
+			t.apply_theme(page)
+			refresh_theme_controls()
+			try:
+				page.pop_dialog()
+			except Exception:
+				pass
+			show_status("Appearance saved.")
+			render_library()
+
+		body = ft.Column([
+			ft.Text("App theme", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+			card_row,
+			ft.Text("Accent color", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+			dot_row,
+			reader_dd,
+		], spacing=10, tight=True, width=t.dialog_content_width(page, 420))
+		page.show_dialog(t.dialog_shell(
+			"Appearance",
+			body,
+			[
+				t.ghost_button("Cancel", on_click=lambda _: page.pop_dialog()),
+				t.primary_button("Apply theme", ft.Icons.CHECK, apply_appearance),
+			],
+		))
+		page.update()
+
 	def render_library():
 		if in_subview[0]:
 			return
@@ -2481,7 +2647,7 @@ def main(page: ft.Page):
 			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=None if narrow[0] else True),
 		]
 		if db_error[0]:
-			pal = t.palette("dark")
+			pal = t.for_paper(None)
 			error_banner.content = ft.Row([
 				ft.Icon(ft.Icons.ERROR_OUTLINE, size=16, color=pal["danger_fg"]),
 				ft.Text(db_error[0], size=12, color=pal["danger_fg"], expand=True),
@@ -2521,13 +2687,7 @@ def main(page: ft.Page):
 
 	main_panel = ft.Column(
 		[
-			ft.Container(
-				content=topbar_host,
-				padding=ft.Padding.symmetric(horizontal=12, vertical=8),
-				bgcolor=t.PANEL,
-				border_radius=14,
-				border=ft.Border.all(1, t.LINE),
-			),
+			topbar_card,
 			error_banner,
 			stats_row,
 			filter_row,

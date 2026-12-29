@@ -144,11 +144,46 @@ def initialize_database() -> None:
 				updated_at TEXT NOT NULL
 			)
 		""")
+		conn.execute("""
+			CREATE TABLE IF NOT EXISTS app_settings (
+				key TEXT PRIMARY KEY,
+				value TEXT NOT NULL,
+				updated_at TEXT
+			)
+		""")
 		conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 # Alias kept for any script or test still calling init_db()
 init_db = initialize_database
+
+
+# ── App settings ───────────────────────────────────────────────────────────
+def get_setting(key: str, default: str = "") -> str:
+	try:
+		with _get_connection() as conn:
+			row = conn.execute(
+				"SELECT value FROM app_settings WHERE key = ?", (str(key),)
+			).fetchone()
+	except sqlite3.Error:
+		return default
+	if row is None:
+		return default
+	return str(row["value"])
+
+
+def set_setting(key: str, value: str) -> None:
+	with _get_connection() as conn:
+		conn.execute(
+			"""
+			INSERT INTO app_settings (key, value, updated_at)
+			VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET
+				value = excluded.value,
+				updated_at = excluded.updated_at
+			""",
+			((str(key), str(value), _utc_now_iso())),
+		)
 
 
 # ── Courses ────────────────────────────────────────────────────────────────

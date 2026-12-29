@@ -220,9 +220,9 @@ def _build_line_spans(
 	]
 
 
-def _color_swatch(color_name: str, selected: bool, on_click, size: int = 20) -> ft.Container:
+def _color_swatch(color_name: str, selected: bool, on_click, size: int = 20, ink: str | None = None) -> ft.Container:
 	accent = t.HIGHLIGHT_PALETTE.get(color_name, t.HIGHLIGHT_PALETTE["yellow"])[2]
-	ink = t.PAPER_THEMES["paper"]["text_primary"]
+	ink = ink or t.TEXT
 	return ft.Container(
 		width=size,
 		height=size,
@@ -306,7 +306,7 @@ def build_view(
 	show_all_sections = [not document.is_paginated]
 	highlighter_mode = [False]
 	active_color = ["yellow"]
-	paper_theme_key = ["paper"]
+	paper_theme_key = [t.reader_theme()]
 	font_size = [15 if not narrow[0] else 16]
 	zoom_percent = [100]
 	current_page = [max(1, min(saved_progress["last_page"], _max_pages()))]
@@ -372,7 +372,7 @@ def build_view(
 	status = ft.Text(initial_status, color=t.MUTED, size=13, expand=True)
 
 	# Inline save-state chip: Saved / Unsaved changes / N highlights need relinking.
-	_dark_pal = t.palette("dark")
+	_dark_pal = t.for_paper(None)
 	save_dot = ft.Container(width=8, height=8, border_radius=4, bgcolor=_dark_pal["success_fg"])
 	save_text = ft.Text("Saved", size=11, weight=ft.FontWeight.W_600, color=_dark_pal["success_fg"])
 	save_chip = ft.Container(
@@ -1292,8 +1292,11 @@ def build_view(
 		)
 
 	def cycle_paper_theme(_=None):
-		order = ["paper", "sepia", "dark"]
+		order = list(t.READER_THEMES)
+		if paper_theme_key[0] not in order:
+			order.append(paper_theme_key[0])
 		paper_theme_key[0] = order[(order.index(paper_theme_key[0]) + 1) % len(order)]
+		t.set_reader_theme(paper_theme_key[0])
 		render_all()
 
 	def set_active_color(color_name: str):
@@ -2202,7 +2205,7 @@ def build_view(
 					if full_entry is not None:
 						accent = t.HIGHLIGHT_PALETTE.get(full_entry.color, t.HIGHLIGHT_PALETTE["yellow"])[2]
 						swatches = [
-							_color_swatch(c, full_entry.color == c, lambda _, e=full_entry, col=c: recolor_entry(e, col), size=14)
+							_color_swatch(c, full_entry.color == c, lambda _, e=full_entry, col=c: recolor_entry(e, col), size=14, ink=paper_cfg["text_primary"])
 							for c in HIGHLIGHT_COLORS
 						]
 						block_controls.append(ft.Container(
@@ -2248,7 +2251,7 @@ def build_view(
 						]
 						if is_exp:
 							swatches = [
-								_color_swatch(c, p_entry.color == c, lambda _, e=p_entry, col=c: recolor_entry(e, col), size=14)
+								_color_swatch(c, p_entry.color == c, lambda _, e=p_entry, col=c: recolor_entry(e, col), size=14, ink=paper_cfg["text_primary"])
 								for c in HIGHLIGHT_COLORS
 							]
 							chip_children.append(ft.TextField(
@@ -2524,6 +2527,7 @@ def build_view(
 def main(page: ft.Page):
 	file_path = sys.argv[1] if len(sys.argv) > 1 else ""
 	page.title = "Reviewer Studio"
+	t.load_saved_theme()
 	t.apply_theme(page)
 	page.padding = 12
 	page.add(build_view(page, file_path, lambda _: page.window.close()))

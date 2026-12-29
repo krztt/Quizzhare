@@ -812,7 +812,7 @@ def build_course_mixed_view(
 ) -> ft.Control:
 	docs = load_course_documents(int(course_id))
 	narrow = [(page.width or 1000) < 760]
-	paper_theme_key = ["paper"]
+	paper_theme_key = [t.reader_theme()]
 	font_size = [15]
 	notice = ft.Text("", color=t.MUTED, size=13, expand=True)
 	content_host = ft.Column(
@@ -845,8 +845,11 @@ def build_course_mixed_view(
 		_safe_update(page)
 
 	def cycle_paper(_=None):
-		order = ["paper", "sepia", "dark"]
+		order = list(t.READER_THEMES)
+		if paper_theme_key[0] not in order:
+			order.append(paper_theme_key[0])
 		paper_theme_key[0] = order[(order.index(paper_theme_key[0]) + 1) % len(order)]
+		t.set_reader_theme(paper_theme_key[0])
 		refresh()
 
 	header = ft.Container(
