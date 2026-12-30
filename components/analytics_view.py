@@ -19,13 +19,24 @@ def _fmt_percent(value) -> str:
 	return "—" if value is None else f"{int(value)}%"
 
 
-def _summary_card(label: str, value: str, hint: str, color: str, expand=None) -> ft.Container:
+def _summary_card(label: str, value: str, hint: str, color: str, icon=None, expand=None) -> ft.Container:
+	leading: list[ft.Control] = []
+	if icon is not None:
+		leading.append(ft.Container(
+			content=ft.Icon(icon, size=18, color=color),
+			width=36,
+			height=36,
+			border_radius=10,
+			bgcolor=t.alpha(color, 0.14),
+			alignment=ft.Alignment(0, 0),
+		))
+	leading.append(ft.Column([
+		ft.Text(label, size=11, weight=ft.FontWeight.W_600, color=t.MUTED),
+		ft.Text(value, size=20, weight=ft.FontWeight.W_700, color=color),
+		ft.Text(hint, size=11, color=t.MUTED, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+	], spacing=0, expand=True))
 	return ft.Container(
-		content=ft.Column([
-			ft.Text(label, size=11, weight=ft.FontWeight.W_600, color=t.MUTED),
-			ft.Text(value, size=20, weight=ft.FontWeight.W_700, color=color),
-			ft.Text(hint, size=11, color=t.MUTED, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
-		], spacing=2),
+		content=ft.Row(leading, spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 		padding=ft.Padding.symmetric(horizontal=14, vertical=10),
 		bgcolor=t.PANEL,
 		border_radius=12,
@@ -59,6 +70,7 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 				_fmt_minutes(overall.get("minutes", 0)),
 				f"{overall.get('sessions', 0)} focus session(s)",
 				t.PRIMARY,
+				icon=ft.Icons.TIMER_OUTLINED,
 				expand=None if narrow[0] else True,
 			),
 			_summary_card(
@@ -66,6 +78,7 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 				f"{overall.get('cards_mastered', 0)} / {overall.get('cards_total', 0)}",
 				f"{overall.get('cards_due', 0)} due now",
 				t.SUCCESS,
+				icon=ft.Icons.STYLE_OUTLINED,
 				expand=None if narrow[0] else True,
 			),
 			_summary_card(
@@ -73,6 +86,7 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 				_fmt_percent(overall.get("blurt_score")),
 				f"{overall.get('blurt_attempts', 0)} blurt attempt(s)",
 				t.WARN,
+				icon=ft.Icons.PSYCHOLOGY_OUTLINED,
 				expand=None if narrow[0] else True,
 			),
 			_summary_card(
@@ -80,6 +94,7 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 				f"{overall.get('sq3r_completed', 0)} / {overall.get('sq3r_sections', 0)}",
 				"Sections with all 5 steps",
 				t.PRIMARY,
+				icon=ft.Icons.CHECK_CIRCLE_OUTLINE,
 				expand=None if narrow[0] else True,
 			),
 		], spacing=10, wrap=True)
@@ -103,7 +118,10 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 		)
 		controls.append(ft.Container(
 			content=ft.Column([
-				ft.Text("Study activity — last 14 days", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Row([
+					ft.Icon(ft.Icons.INSIGHTS_OUTLINED, size=16, color=t.PRIMARY),
+					ft.Text("Study activity — last 14 days", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+				], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				sr(
 					ft.Row(bars, spacing=6, alignment=ft.MainAxisAlignment.START),
 					label=f"Study minutes per day. {activity_summary}",
@@ -148,7 +166,10 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 			))
 		controls.append(ft.Container(
 			content=ft.Column([
-				ft.Text("Progress by material", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Row([
+					ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=16, color=t.PRIMARY),
+					ft.Text("Progress by material", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+				], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				*(material_rows or [ft.Text(
 					"No reviewers or PDFs yet. Import study material to start tracking progress.",
 					size=12, color=t.MUTED, italic=True,
@@ -182,7 +203,10 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 			))
 		controls.append(ft.Container(
 			content=ft.Column([
-				ft.Text("Weak areas — blurting recall", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Row([
+					ft.Icon(ft.Icons.TRACK_CHANGES, size=16, color=t.WARN),
+					ft.Text("Weak areas — blurting recall", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+				], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				*(weak_section_rows or [ft.Text(
 					"Run Blurting on a section to find weak areas. Lower recall scores appear first.",
 					size=12, color=t.MUTED, italic=True,
@@ -207,7 +231,10 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 		if weak_card_rows:
 			controls.append(ft.Container(
 				content=ft.Column([
-					ft.Text("Cards that need attention (most lapses)", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+					ft.Row([
+						ft.Icon(ft.Icons.STYLE_OUTLINED, size=16, color=t.DANGER),
+						ft.Text("Cards that need attention (most lapses)", size=14, weight=ft.FontWeight.W_700, color=t.TEXT),
+					], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 					*weak_card_rows,
 				], spacing=6),
 				padding=14,
@@ -231,7 +258,10 @@ def build_view(page: ft.Page, on_close=None) -> ft.Control:
 		header.append(t.icon_button(ft.Icons.ARROW_BACK, "Back to library", on_close, color=t.TEXT))
 	header.extend([
 		ft.Container(
-			content=sr_heading(ft.Text("Mastery & Progress", size=20, weight=ft.FontWeight.W_700, color=t.TEXT), level=1),
+			content=ft.Column([
+				sr_heading(ft.Text("Mastery & Progress", size=20, weight=ft.FontWeight.W_700, color=t.TEXT), level=1),
+				ft.Text("Study time, card mastery, and weak spots — saved on this device.", size=11, color=t.MUTED),
+			], spacing=0),
 			expand=True,
 		),
 		t.icon_button(ft.Icons.REFRESH, "Refresh progress", refresh, color=t.TEXT),

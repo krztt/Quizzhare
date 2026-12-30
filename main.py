@@ -93,6 +93,16 @@ REVIEWER_TEMPLATES: list[dict] = [
 
 _VALID_TEMPLATE_IDS = {item["id"] for item in REVIEWER_TEMPLATES}
 
+_STUDY_TIPS: list[str] = [
+	"Recall before you re-read. Try to say the answer first, then check your notes.",
+	"Study in short blocks. A 25-minute focus block beats a long, tired session.",
+	"Review due flashcards first. Spaced repetition works best when you keep the schedule.",
+	"Explain a topic in your own words. If you get stuck, that is the part to review.",
+	"Mix topics in one session. Mixed review makes it easier to tell ideas apart on the test.",
+	"Highlight only key terms. Fewer highlights make stronger cloze blanks.",
+	"Sleep helps memory. Review hard cards again the next day.",
+]
+
 logger = logging.getLogger(__name__)
 
 
@@ -913,6 +923,11 @@ def main(page: ft.Page):
 		border=ft.Border.all(1, t.LINE),
 	)
 	filter_row = ft.Container()
+	hero_host = ft.Container(
+		border_radius=16,
+		bgcolor=t.PRIMARY_SOFT,
+		border=ft.Border.all(1, t.alpha(t.PRIMARY, 0.45)),
+	)
 	stats_row = ft.Row(spacing=10, wrap=True)
 	study_strip = ft.ResponsiveRow(spacing=10, run_spacing=10, visible=False)
 	error_banner = ft.Container(visible=False)
@@ -1961,9 +1976,10 @@ def main(page: ft.Page):
 			),
 			ft.Divider(color=t.LINE, height=10),
 			ft.Row([
+				ft.Icon(ft.Icons.SCHOOL_OUTLINED, size=14, color=t.MUTED),
 				ft.Text("COURSES", size=11, weight=ft.FontWeight.W_700, color=t.MUTED, expand=True),
 				t.icon_button(ft.Icons.ADD, "New course", lambda _: ((page.pop_dialog() if in_sheet else None), open_add_course_dialog()), color=t.PRIMARY),
-			], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 		]
 
 		if not courses_cache:
@@ -2044,21 +2060,51 @@ def main(page: ft.Page):
 		))
 
 		header = ft.Row([
-			ft.Icon(ft.Icons.MENU_BOOK_ROUNDED, size=22, color=t.PRIMARY),
-			ft.Text("Quizzhare", size=17, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True),
+			ft.Container(
+				content=ft.Icon(ft.Icons.MENU_BOOK_ROUNDED, size=21, color=t.ink_on(t.PRIMARY)),
+				width=38,
+				height=38,
+				border_radius=12,
+				bgcolor=t.PRIMARY,
+				alignment=ft.Alignment(0, 0),
+			),
+			ft.Column([
+				ft.Text("Quizzhare", size=17, weight=ft.FontWeight.W_700, color=t.TEXT),
+				ft.Text("Offline study library", size=11, color=t.MUTED),
+			], spacing=0, expand=True),
 			*(
 				[t.icon_button(ft.Icons.CLOSE, "Close menu", lambda _: page.pop_dialog())]
 				if in_sheet
 				else []
 			),
-		], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+		], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
+		tip = _STUDY_TIPS[datetime.now().toordinal() % len(_STUDY_TIPS)]
 		footer = ft.Container(
 			content=ft.Column([
 				ft.Divider(color=t.LINE, height=8),
-				ft.Text("Offline-first library", size=11, weight=ft.FontWeight.W_600, color=t.MUTED),
-				ft.Text(f"Exports: {EXPORTS_DIR.name}/", size=11, color=t.MUTED),
-			], spacing=2),
+				ft.Container(
+					content=ft.Column([
+						ft.Row([
+							ft.Icon(ft.Icons.LIGHTBULB_OUTLINE, size=14, color=t.WARN),
+							ft.Text("Study tip", size=11, weight=ft.FontWeight.W_700, color=t.TEXT),
+						], spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+						ft.Text(tip, size=11, color=t.MUTED, max_lines=3, overflow=ft.TextOverflow.ELLIPSIS),
+					], spacing=4),
+					padding=10,
+					border_radius=10,
+					bgcolor=t.RAISED,
+					border=ft.Border.all(1, t.LINE),
+				),
+				ft.Row([
+					ft.Icon(ft.Icons.CLOUD_OFF_OUTLINED, size=13, color=t.MUTED),
+					ft.Text("Offline-first library", size=11, weight=ft.FontWeight.W_600, color=t.MUTED),
+				], spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				ft.Row([
+					ft.Icon(ft.Icons.FOLDER_OUTLINED, size=13, color=t.MUTED),
+					ft.Text(f"Exports: {EXPORTS_DIR.name}/", size=11, color=t.MUTED),
+				], spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			], spacing=6),
 		)
 
 		return ft.Column([
@@ -2080,19 +2126,91 @@ def main(page: ft.Page):
 		page.show_dialog(sheet)
 
 	# ── Library View rendering ─────────────────────────────────────────────
-	def _stat_card(label: str, value: int, icon_name, color: str, expand=None) -> ft.Container:
+	def _stat_card(label: str, value: int, icon_name, color: str, hint: str = "", expand=None, compact: bool = False) -> ft.Container:
+		tile = 28 if compact else 38
 		return ft.Container(
 			content=ft.Row([
-				ft.Icon(icon_name, size=15, color=color),
-				ft.Text(str(value), size=13, weight=ft.FontWeight.W_700, color=t.TEXT),
-				ft.Text(label, size=12, color=t.MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-			], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-			padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+				ft.Container(
+					content=ft.Icon(icon_name, size=14 if compact else 18, color=color),
+					width=tile,
+					height=tile,
+					border_radius=9 if compact else 11,
+					bgcolor=t.alpha(color, 0.14),
+					alignment=ft.Alignment(0, 0),
+				),
+				ft.Column([
+					ft.Text(str(value), size=15 if compact else 18, weight=ft.FontWeight.W_700, color=t.TEXT),
+					ft.Text(label, size=10 if compact else 12, weight=ft.FontWeight.W_600, color=t.MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+					*( [ft.Text(hint, size=10, color=t.MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)] if hint and not compact else [] ),
+				], spacing=0, expand=True),
+			], spacing=6 if compact else 10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=8 if compact else 12, vertical=8 if compact else 10),
 			bgcolor=t.PANEL,
-			border_radius=10,
+			border_radius=12 if not compact else 10,
 			border=ft.Border.all(1, t.LINE),
 			expand=expand,
+			width=124 if compact else None,
 		)
+
+	def render_hero():
+		pal = t.for_paper(None)
+		hour = datetime.now().hour
+		if hour < 12:
+			greeting = "Good morning"
+		elif hour < 18:
+			greeting = "Good afternoon"
+		else:
+			greeting = "Good evening"
+		accent_bright = t.ACCENT_PRESETS[t.ACTIVE_ACCENT]["bright"]
+		title_text = ft.Text(f"{greeting}, ready to review?", size=20, weight=ft.FontWeight.W_700, color=pal["text_primary"])
+		desc_text = ft.Text(
+			"Keep your reviewers, PDFs, and quizzes in one place. Study with flashcards, active recall, and mixed review — all on this device.",
+			size=12, color=pal["text_secondary"],
+		)
+		text_col = ft.Column([
+			ft.Row([
+				ft.Icon(ft.Icons.CLOUD_OFF_OUTLINED, size=13, color=pal["primary_fg"]),
+				ft.Text("Offline-first study hub", size=11, weight=ft.FontWeight.W_700, color=pal["primary_fg"]),
+			], spacing=5, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			title_text,
+			desc_text,
+			ft.Row([
+				t.status_pill("Flashcards + spaced repetition", "success", icon=ft.Icons.STYLE_OUTLINED),
+				t.status_pill("Active recall", "warn", icon=ft.Icons.PSYCHOLOGY_OUTLINED),
+				t.status_pill("Printable study PDFs", "muted", icon=ft.Icons.PICTURE_AS_PDF_OUTLINED),
+			], spacing=6, wrap=True),
+		], spacing=8)
+		art = ft.Stack([
+			ft.Container(
+				width=84,
+				height=84,
+				border_radius=22,
+				bgcolor=accent_bright,
+				alignment=ft.Alignment(0, 0),
+				content=ft.Icon(ft.Icons.AUTO_STORIES, size=40, color=t.ink_on(accent_bright)),
+			),
+			ft.Container(
+				width=32,
+				height=32,
+				border_radius=16,
+				bgcolor=pal["bg_elevated"],
+				border=ft.Border.all(1, pal["border_subtle"]),
+				alignment=ft.Alignment(0, 0),
+				right=-6,
+				bottom=-4,
+				content=ft.Icon(ft.Icons.LIGHTBULB_OUTLINE, size=17, color=pal["warn_fg"]),
+			),
+		], width=96, height=96)
+		if narrow[0]:
+			hero_host.visible = False
+		else:
+			hero_host.visible = True
+			text_col.expand = True
+			text_col.spacing = 8
+			title_text.size = 20
+			desc_text.visible = True
+			hero_host.padding = ft.Padding.symmetric(horizontal=18, vertical=16)
+			hero_host.content = ft.Row([text_col, art], spacing=16, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
 	def _strip_card(icon, label, detail, on_click, tone="primary", tooltip=None):
 		pal = t.for_paper(None)
@@ -2214,13 +2332,20 @@ def main(page: ft.Page):
 		study_strip.visible = bool(cards)
 
 	chip_controls: dict[str, ft.Container] = {}
-	_filter_defs = [("all", "All"), ("docs", "Reviewers & PDFs"), ("quizzes", "Quizzes")]
+	_filter_defs = [
+		("all", "All", ft.Icons.APPS),
+		("docs", "Reviewers & PDFs", ft.Icons.DESCRIPTION_OUTLINED),
+		("quizzes", "Quizzes", ft.Icons.QUIZ_OUTLINED),
+	]
 
-	def _filter_chip(key: str, label: str) -> ft.Container:
+	def _filter_chip(key: str, label: str, icon, compact: bool = False) -> ft.Container:
 		active = type_filter[0] == key
 		return ft.Container(
-			content=ft.Text(label, size=12, weight=ft.FontWeight.W_600, color=t.TEXT if active else t.MUTED),
-			padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+			content=ft.Row([
+				ft.Icon(icon, size=14 if compact else 15, color=t.PRIMARY if active else t.MUTED),
+				ft.Text(label, size=11 if compact else 12, weight=ft.FontWeight.W_600, color=t.TEXT if active else t.MUTED),
+			], spacing=4 if compact else 6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+			padding=ft.Padding.symmetric(horizontal=9 if compact else 12, vertical=5 if compact else 6),
 			border_radius=16,
 			bgcolor=t.PRIMARY_SOFT if active else t.RAISED,
 			border=ft.Border.all(1, t.PRIMARY if active else t.LINE),
@@ -2249,8 +2374,10 @@ def main(page: ft.Page):
 		return out
 
 	def _grid_columns() -> int:
+		if narrow[0]:
+			return 2
 		w = page.width or 1000
-		content_w = w - (260 if not narrow[0] else 24)
+		content_w = w - 260
 		if content_w < 540:
 			return 1
 		if content_w < 900:
@@ -2269,14 +2396,14 @@ def main(page: ft.Page):
 
 		chips: list[ft.Control] = [t.status_pill(badge_text, badge_tone)]
 		if selected_course_id[0] is None and item.course_id is not None and item.course_id in cmap:
-			chips.append(t.status_pill(cmap[item.course_id], "muted"))
+			chips.append(t.status_pill(cmap[item.course_id], "muted", icon=ft.Icons.FOLDER_OUTLINED))
 		if missing:
 			chips.append(t.status_pill("Missing file", "danger", icon=ft.Icons.LINK_OFF))
 		else:
 			if not is_quiz:
 				due_n = _due_map.get(item.id or -1, 0)
 				if due_n:
-					chips.append(t.status_pill(f"{due_n} due", "success"))
+					chips.append(t.status_pill(f"{due_n} due", "success", icon=ft.Icons.STYLE_OUTLINED))
 				prog = _safe_progress(item.id)
 				last_mode = str(prog.get("last_mode") or "").strip()
 				last_page = prog.get("last_page")
@@ -2284,7 +2411,7 @@ def main(page: ft.Page):
 					lbl = f"Resume: {last_mode.title()}"
 					if last_page and last_mode == "page":
 						lbl += f" p.{last_page}"
-					chips.append(t.status_pill(lbl, "muted"))
+					chips.append(t.status_pill(lbl, "muted", icon=ft.Icons.PLAY_CIRCLE_OUTLINE))
 
 		menu_items: list[ft.PopupMenuItem] = []
 		if not is_quiz and not missing:
@@ -2323,49 +2450,64 @@ def main(page: ft.Page):
 		icon_name = ft.Icons.QUIZ_OUTLINED if is_quiz else (
 			ft.Icons.PICTURE_AS_PDF if badge_text == "PDF" else ft.Icons.DESCRIPTION_OUTLINED
 		)
+		_compact_card = narrow[0]
+		if _compact_card:
+			chips = chips[:1]
+			open_btn = None
+		else:
+			open_btn = t.secondary_button("Open", ft.Icons.OPEN_IN_NEW, lambda _, m=item: open_material(m))
 		return sr(ft.Container(
 			content=ft.Column([
-				ft.Row([
-					ft.Container(
-						content=ft.Icon(icon_name, size=20, color=badge_color),
-						padding=9,
-						border_radius=10,
-						bgcolor=t.alpha(badge_color, 0.14),
-					),
-					ft.Text(
-						item.title,
-						size=14,
-						weight=ft.FontWeight.W_700,
-						color=t.TEXT,
-						max_lines=1,
-						overflow=ft.TextOverflow.ELLIPSIS,
-						expand=True,
-					),
-				], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-				ft.Row(chips, spacing=5, wrap=True),
-				ft.Row([
-					t.secondary_button("Open", ft.Icons.OPEN_IN_NEW, lambda _, m=item: open_material(m)),
-					ft.Container(expand=True),
-					overflow,
-				], spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-			], spacing=10),
+				ft.Container(height=4, bgcolor=badge_color),
+				ft.Container(
+					content=ft.Column([
+						ft.Row([
+							ft.Container(
+								content=ft.Icon(icon_name, size=18 if _compact_card else 20, color=badge_color),
+								padding=7 if _compact_card else 9,
+								border_radius=10,
+								bgcolor=t.alpha(badge_color, 0.14),
+							),
+							ft.Text(
+								item.title,
+								size=13 if _compact_card else 14,
+								weight=ft.FontWeight.W_700,
+								color=t.TEXT,
+								max_lines=1,
+								overflow=ft.TextOverflow.ELLIPSIS,
+								expand=True,
+							),
+						], spacing=6 if _compact_card else 10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+						ft.Row(chips, spacing=5, wrap=True),
+						ft.Row([
+							*( [] if _compact_card else [open_btn] ),
+							ft.Container(expand=True),
+							overflow,
+						], spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+					], spacing=6 if _compact_card else 10),
+					padding=8 if _compact_card else 14,
+				),
+			], spacing=0),
 			expand=True,
-			padding=14,
 			bgcolor=t.PANEL,
 			border_radius=14,
 			border=ft.Border.all(1, t.LINE),
+			clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
 			ink=True,
 			on_click=lambda _, m=item: open_material(m),
 		), f"Open {item.title}. {badge_text}.", button=True, expand=True)
 
 	def _build_filter_row():
 		chip_controls.clear()
-		for key, label in _filter_defs:
-			chip_controls[key] = _filter_chip(key, label)
+		_short_labels = {"all": "All", "docs": "Docs", "quizzes": "Quizzes"}
+		_mobile = narrow[0]
+		for key, label, icon in _filter_defs:
+			chip_controls[key] = _filter_chip(key, _short_labels.get(key, label) if _mobile else label, icon, compact=_mobile)
 		chips = list(chip_controls.values())
-		if narrow[0]:
+		search_field.label = "Search..." if _mobile else "Search courses, reviewers, quizzes..."
+		if _mobile:
 			filter_row.content = ft.Column(
-				[ft.Row(chips, spacing=6, wrap=True), search_field],
+				[ft.Row(chips, spacing=6), search_field],
 				spacing=8,
 				tight=True,
 				horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
@@ -2384,7 +2526,13 @@ def main(page: ft.Page):
 	def _update_chip_styles():
 		for key, chip in chip_controls.items():
 			active = type_filter[0] == key
-			if isinstance(chip.content, ft.Text):
+			if isinstance(chip.content, ft.Row):
+				for child in chip.content.controls:
+					if isinstance(child, ft.Icon):
+						child.color = t.PRIMARY if active else t.MUTED
+					elif isinstance(child, ft.Text):
+						child.color = t.TEXT if active else t.MUTED
+			elif isinstance(chip.content, ft.Text):
 				chip.content.color = t.TEXT if active else t.MUTED
 			chip.bgcolor = t.PRIMARY_SOFT if active else t.RAISED
 			chip.border = ft.Border.all(1, t.PRIMARY if active else t.LINE)
@@ -2443,7 +2591,7 @@ def main(page: ft.Page):
 				while len(chunk) < cols:
 					chunk.append(ft.Container(expand=True))
 				grid_area.controls.append(
-					ft.Row(chunk, spacing=12, vertical_alignment=ft.CrossAxisAlignment.START)
+					ft.Row(chunk, spacing=6 if narrow[0] else 12, vertical_alignment=ft.CrossAxisAlignment.START)
 				)
 		grid_area.update()
 
@@ -2578,9 +2726,15 @@ def main(page: ft.Page):
 			render_library()
 
 		body = ft.Column([
-			ft.Text("App theme", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+			ft.Row([
+				ft.Icon(ft.Icons.PALETTE_OUTLINED, size=16, color=t.PRIMARY),
+				ft.Text("App theme", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+			], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			card_row,
-			ft.Text("Accent color", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+			ft.Row([
+				ft.Icon(ft.Icons.COLOR_LENS_OUTLINED, size=16, color=t.PRIMARY),
+				ft.Text("Accent color", size=13, weight=ft.FontWeight.W_600, color=t.TEXT),
+			], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 			dot_row,
 			reader_dd,
 		], spacing=10, tight=True, width=t.dialog_content_width(page, 420))
@@ -2640,11 +2794,24 @@ def main(page: ft.Page):
 
 		total_quizzes = sum(1 for m in materials_cache if _is_quiz_material(m))
 		total_docs = len(materials_cache) - total_quizzes
-		stats_row.wrap = narrow[0]
+		try:
+			due_total = int(database.get_due_cards_overview().get("due") or 0)
+		except Exception:
+			due_total = 0
+		render_hero()
+		_narrow_stats = narrow[0]
+		try:
+			main_panel.spacing = 8 if _narrow_stats else 12
+		except NameError:
+			pass
+		stats_row.wrap = False
+		stats_row.scroll = ft.ScrollMode.AUTO if _narrow_stats else None
+		stats_row.spacing = 8 if _narrow_stats else 10
 		stats_row.controls = [
-			_stat_card("Courses", len(courses_cache), ft.Icons.FOLDER_OUTLINED, t.PRIMARY, expand=None if narrow[0] else True),
-			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, expand=None if narrow[0] else True),
-			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, expand=None if narrow[0] else True),
+			_stat_card("Courses", len(courses_cache), ft.Icons.FOLDER_OUTLINED, t.PRIMARY, "Study spaces", expand=None if _narrow_stats else True, compact=_narrow_stats),
+			_stat_card("Reviewers & PDFs", total_docs, ft.Icons.DESCRIPTION_OUTLINED, t.WARN, "Notes, PDFs, and reviewers", expand=None if _narrow_stats else True, compact=_narrow_stats),
+			_stat_card("Quizzes", total_quizzes, ft.Icons.QUIZ_OUTLINED, t.SUCCESS, "Practice question sets", expand=None if _narrow_stats else True, compact=_narrow_stats),
+			_stat_card("Due today", due_total, ft.Icons.STYLE_OUTLINED, t.DANGER if due_total else t.MUTED, "Cards ready to review", expand=None if _narrow_stats else True, compact=_narrow_stats),
 		]
 		if db_error[0]:
 			pal = t.for_paper(None)
@@ -2689,6 +2856,7 @@ def main(page: ft.Page):
 		[
 			topbar_card,
 			error_banner,
+			hero_host,
 			stats_row,
 			filter_row,
 			study_strip,
