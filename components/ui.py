@@ -204,7 +204,7 @@ def StudySessionShell(
 			alignment=ft.MainAxisAlignment.CENTER,
 			vertical_alignment=ft.CrossAxisAlignment.CENTER,
 		))
-	if hints:
+	if hints and not narrow:
 		footer_children.append(HintRow(hints, paper_cfg=paper_cfg))
 	footer_bar = ft.Container(
 		content=ft.Column(footer_children, spacing=10, tight=True,

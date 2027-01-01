@@ -943,7 +943,9 @@ def main(page: ft.Page):
 
 	def show_status(message: str):
 		status_text.value = message
+		status_bar.visible = True
 		try:
+			status_bar.update()
 			status_text.update()
 		except Exception:
 			pass
@@ -2107,11 +2109,13 @@ def main(page: ft.Page):
 			], spacing=6),
 		)
 
-		return ft.Column([
+		parts: list[ft.Control] = [
 			header,
 			ft.Column(nav_items, spacing=6, expand=True, scroll=ft.ScrollMode.AUTO),
-			footer,
-		], spacing=12, expand=True)
+		]
+		if not in_sheet:
+			parts.append(footer)
+		return ft.Column(parts, spacing=12, expand=True)
 
 	def open_mobile_menu(_=None):
 		sheet = ft.BottomSheet(
@@ -2215,24 +2219,25 @@ def main(page: ft.Page):
 	def _strip_card(icon, label, detail, on_click, tone="primary", tooltip=None):
 		pal = t.for_paper(None)
 		fg = pal[f"{tone}_fg"]
+		_compact = narrow[0]
 		return ft.Container(
 			content=sr(ft.Row([
 				ft.Container(
-					content=ft.Icon(icon, size=18, color=fg),
-					width=34,
-					height=34,
-					border_radius=10,
+					content=ft.Icon(icon, size=16 if _compact else 18, color=fg),
+					width=28 if _compact else 34,
+					height=28 if _compact else 34,
+					border_radius=8 if _compact else 10,
 					bgcolor=pal[f"{tone}_bg"],
 					alignment=ft.Alignment(0, 0),
 				),
 				ft.Column([
-					ft.Text(label, size=13, weight=ft.FontWeight.W_700, color=pal["text_primary"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-					ft.Text(detail, size=11, color=pal["text_muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+					ft.Text(label, size=12 if _compact else 13, weight=ft.FontWeight.W_700, color=pal["text_primary"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+					*([] if _compact else [ft.Text(detail, size=11, color=pal["text_muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)]),
 				], spacing=1, expand=True),
-				ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18, color=pal["text_muted"]),
-			], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER), label, button=True),
+				ft.Icon(ft.Icons.CHEVRON_RIGHT, size=16 if _compact else 18, color=pal["text_muted"]),
+			], spacing=8 if _compact else 10, vertical_alignment=ft.CrossAxisAlignment.CENTER), label, button=True),
 			col={"xs": 12, "md": 4},
-			padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+			padding=ft.Padding.symmetric(horizontal=10 if _compact else 12, vertical=6 if _compact else 10),
 			bgcolor=pal["bg_surface"],
 			border_radius=12,
 			border=ft.Border.all(1, pal["border_subtle"]),
@@ -2765,7 +2770,6 @@ def main(page: ft.Page):
 				sr_heading(ft.Text(active_title, size=18, weight=ft.FontWeight.W_700, color=t.TEXT, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), level=1),
 			]
 			topbar_actions_row.controls = [
-				t.icon_button(ft.Icons.BACKUP_OUTLINED, "Backup and restore", open_backup_dialog, color=t.TEXT),
 				t.icon_button(ft.Icons.UPLOAD_FILE, "Import file", open_import_dialog, color=t.TEXT),
 				t.icon_button(ft.Icons.QUIZ_OUTLINED, "New quiz", open_new_quiz_dialog, color=t.TEXT),
 				*(
@@ -2831,6 +2835,7 @@ def main(page: ft.Page):
 			error_banner.visible = True
 		else:
 			error_banner.visible = False
+		status_bar.visible = (not narrow[0]) or (status_text.value or "").strip() not in ("", "Ready.")
 		_build_filter_row()
 		render_study_strip()
 		render_grid_only()

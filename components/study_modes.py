@@ -1654,14 +1654,24 @@ class FlashcardsController:
 				ft.Row([
 					StatusBadge(f"Due {stats['due']}", "primary", paper_cfg=paper_cfg),
 					StatusBadge(f"New {stats['new']}", "muted", paper_cfg=paper_cfg),
-					StatusBadge(f"Learning {stats['learning']}", "warn", paper_cfg=paper_cfg),
-					StatusBadge(f"Reviewing {stats['reviewing']}", "primary", paper_cfg=paper_cfg),
+					*(
+						[]
+						if narrow
+						else [
+							StatusBadge(f"Learning {stats['learning']}", "warn", paper_cfg=paper_cfg),
+							StatusBadge(f"Reviewing {stats['reviewing']}", "primary", paper_cfg=paper_cfg),
+						]
+					),
 					StatusBadge(f"Mastered {stats['mastered']}", "success", paper_cfg=paper_cfg),
-					StatusBadge(engine_label, "muted", paper_cfg=paper_cfg),
-					t.primary_button("Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
+					*(
+						[]
+						if narrow
+						else [StatusBadge(engine_label, "muted", paper_cfg=paper_cfg)]
+					),
+					t.primary_button("Add" if narrow else "Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
 					t.secondary_button("Manage", ft.Icons.EDIT_OUTLINED, lambda _: self.open_manage_dialog(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
 					t.icon_button(ft.Icons.RESTART_ALT, "Reset SRS progress", lambda _: self._confirm_reset_srs(document, on_refresh, on_status), color=paper_cfg["text_muted"], paper_cfg=paper_cfg),
-				], spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				], spacing=6, wrap=not narrow, scroll=ft.ScrollMode.AUTO if narrow else None, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 				ft.Row([
 					ft.Switch(label="Include highlights", value=self.include_highlights, on_change=toggle_highlights),
 					ft.Switch(label="Interleave (shuffle)", value=self.interleave, on_change=toggle_interleave),
@@ -1669,12 +1679,12 @@ class FlashcardsController:
 					ft.Switch(label="Practice all (cram)", value=self.cram_all, on_change=toggle_cram),
 					*(
 						[ft.Text("Not in a course yet: progress stays in memory. Add it to a course in the library to save progress.", size=11, color=paper_cfg["warn_fg"])]
-						if self.material_id is None
+						if self.material_id is None and not narrow
 						else []
 					),
-				], spacing=12, wrap=True),
+				], spacing=8 if narrow else 12, wrap=not narrow, scroll=ft.ScrollMode.AUTO if narrow else None),
 			], spacing=6),
-			padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+			padding=ft.Padding.symmetric(horizontal=10 if narrow else 14, vertical=8 if narrow else 10),
 			bgcolor=paper_cfg["bg_surface"],
 			border_radius=12,
 			border=ft.Border.all(1, paper_cfg["border_subtle"]),
