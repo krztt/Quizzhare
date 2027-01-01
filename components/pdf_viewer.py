@@ -1985,10 +1985,12 @@ def build_view(
 		elif view_mode[0] in {"cloze", "cornell", "cards", "blurt", "feynman", "mixed"}:
 			if view_mode[0] != "cards":
 				items.append(_font_size_control())
+			_theme_label = t.PAPER_THEMES[paper_theme_key[0]]["label"]
 			items.append(t.ghost_button(
-				t.PAPER_THEMES[paper_theme_key[0]]["label"],
+				"" if narrow[0] else _theme_label,
 				ft.Icons.PALETTE_OUTLINED,
 				cycle_paper_theme,
+				tooltip=f"Reader theme: {_theme_label}",
 			))
 			if view_mode[0] in {"cloze", "cornell", "blurt", "feynman"} and document.is_paginated:
 				items.extend(_pagination_controls())
@@ -2056,9 +2058,10 @@ def build_view(
 					ft.Container(width=6),
 					_font_size_control(),
 					t.ghost_button(
-						t.PAPER_THEMES[paper_theme_key[0]]["label"],
+						"" if narrow[0] else t.PAPER_THEMES[paper_theme_key[0]]["label"],
 						ft.Icons.PALETTE_OUTLINED,
 						cycle_paper_theme,
+						tooltip="Reader theme: " + t.PAPER_THEMES[paper_theme_key[0]]["label"],
 					),
 				])
 				if document.is_paginated:

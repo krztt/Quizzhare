@@ -111,7 +111,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 	def make_option(idx, option):
 		marker = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, color=t.MUTED, size=22)
 		tile = ft.Container(
-			content=ft.Row([marker, ft.Text(option, size=15, color=t.TEXT, expand=True, selectable=True)], spacing=12),
+			content=ft.Row([marker, ft.Text(option, size=15, color=t.TEXT, expand=True)], spacing=12),
 			padding=ft.Padding.symmetric(horizontal=16, vertical=14),
 			border_radius=12,
 			bgcolor=t.PANEL,
@@ -215,7 +215,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 		question_surface[0] = sr_heading(question_text[0], level=2)
 		body.controls = [StudySessionShell(
 			progress_value=current[0] / max(1, total),
-			counter=step_label.value,
+			counter=None,
 			on_exit=close_view if on_close else None,
 			exit_tooltip="Exit quiz",
 			stage=[question_surface[0], answer_area, feedback],
@@ -267,7 +267,7 @@ def build_view(page: ft.Page, file_path: str, on_close=None, on_add_question=Non
 		question_surface[0] = None
 		results_surface[0] = StudySessionShell(
 			progress_value=1.0,
-			counter="Finished",
+			counter=None,
 			on_exit=close_view if on_close else None,
 			exit_tooltip="Exit quiz",
 			stage=ft.Column([

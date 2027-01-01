@@ -1649,6 +1649,24 @@ class FlashcardsController:
 			self._rebuild_queue(document)
 			on_refresh()
 
+		def open_flashcard_options(_=None):
+			opts: list[ft.Control] = [
+				ft.Switch(label="Include highlights", value=self.include_highlights, on_change=toggle_highlights),
+				ft.Switch(label="Interleave (shuffle)", value=self.interleave, on_change=toggle_interleave),
+				ft.Switch(label="Mix sections", value=self.mix_sections, on_change=toggle_mix_sections),
+				ft.Switch(label="Practice all (cram)", value=self.cram_all, on_change=toggle_cram),
+			]
+			if self.material_id is None:
+				opts.append(ft.Text(
+					"Not in a course yet: progress stays in memory. Add it to a course in the library to save progress.",
+					size=11, color=paper_cfg["warn_fg"],
+				))
+			self.page.show_dialog(t.dialog_shell(
+				"Flashcard options",
+				ft.Column(opts, spacing=8, tight=True, width=t.dialog_content_width(self.page, 340)),
+				[t.ghost_button("Close", on_click=lambda _: self.page.pop_dialog())],
+			))
+
 		header_bar = ft.Container(
 			content=ft.Column([
 				ft.Row([
@@ -1671,18 +1689,19 @@ class FlashcardsController:
 					t.primary_button("Add" if narrow else "Add card", ft.Icons.ADD, lambda _: self.open_card_editor(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
 					t.secondary_button("Manage", ft.Icons.EDIT_OUTLINED, lambda _: self.open_manage_dialog(document, on_dirty, on_refresh), paper_cfg=paper_cfg),
 					t.icon_button(ft.Icons.RESTART_ALT, "Reset SRS progress", lambda _: self._confirm_reset_srs(document, on_refresh, on_status), color=paper_cfg["text_muted"], paper_cfg=paper_cfg),
-				], spacing=6, wrap=not narrow, scroll=ft.ScrollMode.AUTO if narrow else None, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-				ft.Row([
+					*( [t.icon_button(ft.Icons.TUNE, "Flashcard options", open_flashcard_options, color=paper_cfg["text_muted"], paper_cfg=paper_cfg)] if narrow else [] ),
+				], spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+				*( [] if narrow else [ft.Row([
 					ft.Switch(label="Include highlights", value=self.include_highlights, on_change=toggle_highlights),
 					ft.Switch(label="Interleave (shuffle)", value=self.interleave, on_change=toggle_interleave),
 					ft.Switch(label="Mix sections", value=self.mix_sections, on_change=toggle_mix_sections),
 					ft.Switch(label="Practice all (cram)", value=self.cram_all, on_change=toggle_cram),
 					*(
 						[ft.Text("Not in a course yet: progress stays in memory. Add it to a course in the library to save progress.", size=11, color=paper_cfg["warn_fg"])]
-						if self.material_id is None and not narrow
+						if self.material_id is None
 						else []
 					),
-				], spacing=8 if narrow else 12, wrap=not narrow, scroll=ft.ScrollMode.AUTO if narrow else None),
+				], spacing=12, wrap=True)] ),
 			], spacing=6),
 			padding=ft.Padding.symmetric(horizontal=10 if narrow else 14, vertical=8 if narrow else 10),
 			bgcolor=paper_cfg["bg_surface"],

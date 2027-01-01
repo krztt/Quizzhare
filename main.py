@@ -2482,13 +2482,14 @@ def main(page: ft.Page):
 								overflow=ft.TextOverflow.ELLIPSIS,
 								expand=True,
 							),
+							*( [overflow] if _compact_card else [] ),
 						], spacing=6 if _compact_card else 10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
 						ft.Row(chips, spacing=5, wrap=True),
-						ft.Row([
-							*( [] if _compact_card else [open_btn] ),
+						*( [] if _compact_card else [ft.Row([
+							open_btn,
 							ft.Container(expand=True),
 							overflow,
-						], spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+						], spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER)] ),
 					], spacing=6 if _compact_card else 10),
 					padding=8 if _compact_card else 14,
 				),

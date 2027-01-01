@@ -95,6 +95,29 @@ def initialize_database() -> None:
 		_ensure_column(conn, "materials", "last_page", "INTEGER DEFAULT 1")
 		_ensure_column(conn, "materials", "last_mode", "TEXT DEFAULT ''")
 		_ensure_column(conn, "materials", "last_section_id", "TEXT")
+		_ensure_column(conn, "card_srs_state", "state_json", "TEXT DEFAULT '{}'")
+		_ensure_column(conn, "card_srs_state", "due_at", "TEXT")
+		_ensure_column(conn, "card_srs_state", "mastery", "TEXT DEFAULT 'New'")
+		_ensure_column(conn, "card_srs_state", "reps", "INTEGER DEFAULT 0")
+		_ensure_column(conn, "card_srs_state", "lapses", "INTEGER DEFAULT 0")
+		_ensure_column(conn, "card_srs_state", "last_reviewed_at", "TEXT")
+		_ensure_column(conn, "study_sessions", "preset_name", "TEXT DEFAULT ''")
+		_ensure_column(conn, "study_sessions", "focus_minutes", "INTEGER DEFAULT 0")
+		_ensure_column(conn, "study_sessions", "break_minutes", "INTEGER DEFAULT 0")
+		_sess_cols = {row["name"] for row in conn.execute("PRAGMA table_info(study_sessions)").fetchall()}
+		if "duration_minutes" in _sess_cols:
+			conn.execute(
+				"UPDATE study_sessions SET focus_minutes = duration_minutes "
+				"WHERE (focus_minutes IS NULL OR focus_minutes = 0) "
+				"AND duration_minutes IS NOT NULL AND duration_minutes > 0"
+			)
+		_card_cols = {row["name"] for row in conn.execute("PRAGMA table_info(card_srs_state)").fetchall()}
+		if "state_label" in _card_cols:
+			conn.execute(
+				"UPDATE card_srs_state SET mastery = state_label "
+				"WHERE (mastery IS NULL OR mastery = '' OR mastery = 'New') "
+				"AND state_label IS NOT NULL AND state_label != ''"
+			)
 
 		conn.execute("CREATE INDEX IF NOT EXISTS idx_materials_course_id ON materials(course_id)")
 		conn.execute("CREATE INDEX IF NOT EXISTS idx_materials_type ON materials(material_type)")

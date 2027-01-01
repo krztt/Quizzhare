@@ -117,18 +117,6 @@ def StudySessionShell(
 		))
 		top.append(ft.Row(title_children, spacing=6, tight=True,
 						  vertical_alignment=ft.CrossAxisAlignment.CENTER))
-	if progress_value is not None:
-		top.append(ft.Container(
-			content=ft.ProgressBar(
-				value=max(0.0, min(1.0, float(progress_value))),
-				color=pal["primary_fg"],
-				bgcolor=pal["bg_elevated"],
-				bar_height=6,
-				border_radius=3,
-			),
-			expand=True,
-			height=6,
-		))
 	if counter:
 		top.append(ft.Text(
 			counter,
@@ -151,13 +139,30 @@ def StudySessionShell(
 			paper_cfg=paper_cfg,
 		))
 
-	top_bar = ft.Container(
-		content=ft.Row(
+	top_children: list[ft.Control] = []
+	if top:
+		top_children.append(ft.Row(
 			top,
 			spacing=8,
 			wrap=True,
 			vertical_alignment=ft.CrossAxisAlignment.CENTER,
-		),
+		))
+	if progress_value is not None:
+		top_children.append(ft.Row([
+			ft.Container(
+				content=ft.ProgressBar(
+					value=max(0.0, min(1.0, float(progress_value))),
+					color=pal["primary_fg"],
+					bgcolor=pal["bg_elevated"],
+					bar_height=6,
+					border_radius=3,
+				),
+				expand=True,
+				height=6,
+			),
+		]))
+	top_bar = ft.Container(
+		content=ft.Column(top_children, spacing=6, tight=True),
 		padding=ft.Padding.only(left=2, right=2, top=2, bottom=8),
 	)
 
