@@ -4,6 +4,25 @@ Quizzhare is an offline study app for students. It keeps your reviewers, PDFs, a
 
 Quizzhare runs as a Python desktop app with Flet. It can also build for web, Android, Windows, Linux, and macOS.
 
+## Screenshots
+
+| Library | Study Notes |
+| --- | --- |
+| ![Library with courses, stat cards, and material cards](docs/screenshots/library.png) | ![Study Notes reviewer with highlights and notes](docs/screenshots/reviewer-study.png) |
+
+| Flashcards | Quiz |
+| --- | --- |
+| ![Flashcards mode with deck counts and a card](docs/screenshots/flashcards.png) | ![Quiz with the correct answer marked](docs/screenshots/quiz.png) |
+
+![Mastery and Progress dashboard](docs/screenshots/progress.png)
+
+### Phone layout
+
+<p>
+  <img src="docs/screenshots/mobile-library.png" width="240" alt="Library at phone width">
+  <img src="docs/screenshots/mobile-flashcards.png" width="240" alt="Flashcards at phone width">
+</p>
+
 ## Features
 
 - **Library** — Organize materials by course. Search across courses, reviewers, and quizzes. Filter between **All**, **Reviewers & PDFs**, and **Quizzes**. Resume where you stopped.
@@ -29,6 +48,12 @@ Quizzhare runs as a Python desktop app with Flet. It can also build for web, And
 - **Share with a peer** — Create a `.qshare` package for a reviewer or quiz. Send it by Bluetooth, copy the file, or share it on the local network with a link. The other learner uses **Import** → **Receive from a peer**. No internet is needed.
 - **Encrypted backup and restore** — Save the database and library files in one `.qzb` backup. Restore checks the backup first and shows a preview before it replaces your data.
 - **Printable PDF export** — Export your reviewer as a Classic Study Guide, Cornell Notes Sheet, Cloze Active Recall Worksheet, Printable Flashcard Grid, or SQ3R Workbook.
+- **Appearance** — Open **Appearance** in the sidebar to change the app theme, the accent color, and the default reader theme:
+  - **App themes** — Dark, Midnight, Ocean, Forest, Paper, Sepia, and Rose.
+  - **Accent colors** — Blue, Violet, Green, Orange, Pink, and Teal.
+  - **Reader themes** — Paper, Sepia, Mint, Night, and Dark. You can also switch the reader theme from the top bar of a reviewer.
+  - The app saves your choices and loads them on the next start.
+- **Phone layout** — At phone width, the app uses a compact layout. The sidebar moves into a menu button. Stat cards scroll sideways. Material cards show 2 per row. The flashcard header keeps its main actions and puts the 4 study switches in a **Flashcard options** dialog. See [Phone layout](#phone-layout) above.
 - **Accessibility** — Buttons, headings, and live status messages have screen reader labels.
 
 ## Requirements
@@ -90,6 +115,7 @@ Download the artifacts from the **Actions** tab of the repository. You can also 
 3. **Study.** Select a mode from the top bar of the reviewer: **Study Notes**, **Cloze Recall**, **Cornell Notes**, **Flashcards**, **Mixed Review**, **Blurting**, **Feynman Mode**, **SQ3R**, or **Document / PDF**. For a quiz, click **Open** and answer the questions. The app saves your progress.
 4. **Export a PDF.** Click the PDF icon on a reviewer card in the library, or open the export dialog in a reviewer. Select a template and click **Export PDF**. Install `fpdf2` first (see [Optional extras](#optional-extras)). The app saves the PDF in `assets/exports/`.
 5. **Share or back up.** Use **Share** on a material to make a `.qshare` file. Use **Backup** in the sidebar to open **Backup & Restore**. The app saves backups in `assets/exports/`.
+6. **Change the look.** Use **Appearance** in the sidebar. Pick an app theme and an accent color. Pick a default reader theme. Click **Apply theme**.
 
 ## File formats
 
@@ -205,7 +231,9 @@ Voice input notes:
 
 Quizzhare stores everything locally:
 
-- `local_reviewer.db` — SQLite database for courses, materials, progress, study sessions, SRS state, blurt attempts, SQ3R state, and mixed sessions.
+- `local_reviewer.db` — SQLite database for courses, materials, progress, study sessions, SRS state, blurt attempts, SQ3R state, mixed sessions, and app settings.
+
+Databases from older versions upgrade on the next start. The app adds missing columns and keeps your data.
 - `assets/reviewers/` — Created `.revx` reviewers.
 - `assets/quizzes/` — Created quiz `.json` files.
 - `assets/imports/` — Imported files copied into the app.
@@ -220,10 +248,11 @@ Back up `local_reviewer.db` and the `assets/` folder to save your work. You can 
 main.py                 Library UI, navigation, dialogs, courses and materials
 database.py             SQLite schema and queries
 file_handler.py         .revx and quiz parsing/saving, PDF helpers, document models
-theme.py                Shared Flet theme and UI helpers
+theme.py                App themes, accent colors, reader themes, and UI helpers
 requirements.txt        Base Python packages
 pyproject.toml          Flet app name, version, and Flutter dependency override
 components/
+  ui.py                 Shared study screen shells, modals, and empty states
   pdf_viewer.py         Reviewer reader and study mode switching
   study_modes.py        Study, Cornell, Cloze, Flashcards, Blurt, Feynman, SQ3R, Pomodoro, PDF export dialog
   srs_engine.py         Flashcard scheduling (FSRS with fallback)
@@ -243,6 +272,7 @@ components/
   bluetooth_share.py    Bluetooth file transfer helper
 .github/workflows/      CI builds (web, Android, desktop)
 tests/                  Unit tests
+docs/screenshots/       Screenshots used in this README
 assets/                 Local database and user files (created at run time)
 ```
 
